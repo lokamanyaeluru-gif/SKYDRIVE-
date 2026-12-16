@@ -25,7 +25,7 @@ function frame(v, capturedAt){
   const sampler = new FrameSampler({fps:10});
   assert.strictEqual(sampler.offer(frame(0), 1000).accept, true);
   assert.strictEqual(sampler.offer(frame(200), 1050).reason, 'rate-limit');
-  assert.strictEqual(sampler.offer(frame(0), 1200).reason, 'unchanged');
+  assert.strictEqual(sampler.offer(frame(0), 1200).reason, 'duplicate-frame'); // v0.5 exact dedupe
   assert.strictEqual(sampler.offer(frame(200), 1300).accept, true);
   const cache = new ScreenStreamCache({env:{OPENSKY_STREAM_FPS:'10'}});
   assert.strictEqual(cache.ingest(frame(0,1000),1000).reason, 'stream-not-active');

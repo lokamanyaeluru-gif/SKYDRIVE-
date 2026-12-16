@@ -11,6 +11,8 @@ const { runComputerUse } = require('./computer-use');
 const skills = require('./skills');
 const connectors = require('./connectors');
 const teaching = require('./teaching');
+const speed = require('./speed');
+const geminiLive = require('./gemini-live');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -156,8 +158,15 @@ async function execute(step, ctx){
       const hb = hands.backendStatus(ctx);
       const vb = providers.configuredProviders(ctx.env, ctx);
       const oc = await opencode.status(ctx.env, ctx);
-      return {ok:true, proof:'status-check', brain:vb, opencode:oc, message: s.message + '\n' + hb.message +
-        '\nbrain: ' + (vb.length ? vb.join(', ') : 'mock (no key, no OpenCode CLI free model)') +
+      const sp = speed.latencyStats.stats();
+      return {ok:true, proof:'status-check', brain:vb, opencode:oc, speed:sp,
+        message: s.message + '\n' + hb.message +
+        '\nbrain=' + (vb[0] || 'mock') + ' (chain: ' + (vb.length ? vb.join(', ') : 'mock, no key / no OpenCode CLI free model') + ')' +
+        '\nlast brain ms: ' + (sp.last_brain_ms==null ? '— (no brain call yet)' : sp.last_brain_ms) +
+        ' · last step ms: ' + (sp.last_step_ms==null ? '—' : sp.last_step_ms) +
+        (sp.brain_ms ? ` · brain avg ${sp.brain_ms.avg}ms p95 ${sp.brain_ms.p95}ms (n=${sp.brain_ms.n})` : '') +
+        '\ngemini live: ' + (geminiLive.enabled(ctx.env) ? 'enabled ('+geminiLive.modelName(ctx.env)+')'
+          : 'off (set OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)') +
         '\n' + oc.message +
         '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY or install OpenCode CLI)') +
         '\nscreen capture: ' + (typeof ctx.observe==='function' ? 'wired (Electron desktopCapturer)' : 'not wired in this context') +

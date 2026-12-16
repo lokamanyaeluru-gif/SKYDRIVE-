@@ -14,6 +14,9 @@ const screenCache = new vision.ScreenCache();
 const { ScreenStreamCache } = require('./agent/stream');
 const streamCache = new ScreenStreamCache();
 const { LatencyTracker } = require('./agent/voice-loop');
+const speed = require('./agent/speed');
+const opencode = require('./agent/opencode');
+const geminiLive = require('./agent/gemini-live');
 const latency = new LatencyTracker();
 let teachSeq = null; // active TeachingSequence (guidance only)
 const APP_ROOT = path.join(__dirname, '..');
@@ -86,11 +89,14 @@ function showTeachOverlay(text, x, y, extra){
 }
 // Live vision capture: primary display via desktopCapturer. Last frame
 // cached in memory only (never disk by default). Thumbnail width is
-// OPENSKY_CAPTURE_WIDTH (default 1280); bitmap kept for visual diff.
+// OPENSKY_CAPTURE_WIDTH (default 960, v0.5); JPEG quality
+// OPENSKY_JPEG_QUALITY (default 0.6); bitmap kept for visual diff.
+// OPENSKY_CROP_TO_CHANGE=1 sends only the changed region (coords remapped
+// back to full display in computer-use.js).
 async function captureScreen(){
   const display = screen.getPrimaryDisplay();
   const scale = display.scaleFactor || 1;
-  const targetW = Math.max(320, Math.min(3840, Number(process.env.OPENSKY_CAPTURE_WIDTH||1280)));
+  const targetW = speed.captureWidth(process.env);
   const thumbW = Math.min(targetW, Math.round(display.bounds.width * scale));
   const thumbH = Math.max(1, Math.round(thumbW * display.bounds.height / Math.max(1,display.bounds.width)));
   const sources = await desktopCapturer.getSources({types:['screen'],
@@ -100,16 +106,37 @@ async function captureScreen(){
   const img = source.thumbnail;
   if(!img || img.isEmpty()) throw new Error('Screen thumbnail was empty (capture permission/portal?)');
   const size = img.getSize();
-  const jpeg = process.env.OPENSKY_CAPTURE_FORMAT === 'jpeg';
-  const buf = jpeg ? img.toJPEG(80) : img.toPNG();
+  const jpeg = process.env.OPENSKY_CAPTURE_FORMAT !== 'png'; // jpeg default: smaller/faster
+  const quality = Math.round(speed.jpegQuality(process.env) * 100);
+  const fullBitmap = img.toBitmap();
+  // Change region vs previous full frame (for crop-to-change).
+  let diff = null;
+  if(screenCache.get() && screenCache.get().bitmap)
+    diff = vision.diffFrames(screenCache.get(),
+      {width:size.width, height:size.height, bitmap:fullBitmap});
+  let outImg = img, cropRegion = null, cropped = false;
+  if(process.env.OPENSKY_CROP_TO_CHANGE==='1' && diff && diff.region &&
+     diff.diff_ratio != null && diff.diff_ratio < 0.6){
+    const r = diff.region.px;
+    try{ const c = img.crop({x:r.x, y:r.y, width:r.width, height:r.height});
+      if(c && !c.isEmpty()){ outImg = c; cropRegion = diff.region; cropped = true; }
+    }catch(_){ /* full frame fallback */ }
+  }
+  const outSize = outImg.getSize();
+  const buf = jpeg ? outImg.toJPEG(quality) : outImg.toPNG();
   const frame = {
     dataUrl: `data:image/${jpeg?'jpeg':'png'};base64,` + buf.toString('base64'),
-    width: size.width, height: size.height,
-    bitmap: img.toBitmap(), // BGRA raw, for diff; stripped before IPC return
+    width: outSize.width, height: outSize.height,
+    fullWidth: size.width, fullHeight: size.height,
+    cropped, cropRegion,
+    bitmap: fullBitmap, // BGRA raw full frame, for diff; stripped before IPC
     display: {id: display.id, bounds: display.bounds, workArea: display.workArea, scaleFactor: scale},
     sourceName: source.name
   };
-  return screenCache.put(frame);
+  // ScreenCache diff must compare full bitmaps at full dims.
+  const stored = screenCache.put({...frame, width:size.width, height:size.height});
+  return {...stored, width:outSize.width, height:outSize.height, cropped, cropRegion,
+    dataUrl:frame.dataUrl};
 }
 function publicFrame(frame){
   if(!frame) return null;
@@ -185,7 +212,7 @@ ipcMain.handle('opensky:observe_screen', async ()=>{
 ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
   return {...r, queue: queue.size, working: safety.isWorking(),
-    dashboard:{stream:streamCache.stats(), latency:latency.last(), brain:providers.configuredProviders(), opencode:r.opencode||null,
+    dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), brain:providers.configuredProviders(), opencode:r.opencode||null,
       working:safety.isWorking(), queue:queue.size}};
 });
 // Live screen stream: renderer getDisplayMedia video track -> sampled
@@ -205,7 +232,7 @@ ipcMain.handle('opensky:stream_stats', ()=> streamCache.stats());
 // Speculative pre-plan on interim voice transcript: plan ONLY, never run.
 ipcMain.handle('opensky:preplan', async (_e, interim)=>{
   latency.mark('stt_interim');
-  const { steps, brain } = await planner.plan(String(interim||''));
+  const { steps, brain } = await planner.preplan(String(interim||''));
   return {speculative:true, executed:false, brain, actions:steps.map(s=>s.action)};
 });
 
@@ -227,7 +254,7 @@ ipcMain.handle('opensky:run', (_e, prompt, meta)=> queue.enqueue(String(prompt),
   latency.mark('stt_final'); latency.mark('plan_start');
   safety.clearStop(); safety.setWorking(true); startTakeoverWatch();
   try{
-    const { steps, brain, attempts } = await planner.plan(prompt);
+    const [{ steps, brain, attempts }] = await Promise.all([planner.plan(prompt), providers.prefetch().catch(()=>null)]);
     latency.mark('plan_end'); latency.mark('action_start');
     if(meta && meta.sttStart) latency.marks.stt_start = meta.sttStart;
     audit(ROOT,{event:'latency', ...latency.summary()});
@@ -274,6 +301,7 @@ app.whenReady().then(()=>{
     }, {useSystemPicker:false});
   }catch(e){ console.warn('Display media handler unavailable:', e.message); }
   createWindow(); createTray();
+  providers.prefetch().catch(()=>{}); // warm model list/status in background
   if(!globalShortcut.register('CommandOrControl+Alt+Space', toggleWindow))
     console.warn('Ctrl+Alt+Space is taken by another app; use the tray / pill click.');
   if(!globalShortcut.register('CommandOrControl+Alt+Escape', ()=>{
@@ -283,5 +311,5 @@ app.whenReady().then(()=>{
   })) console.warn('Ctrl+Alt+Esc is taken by another app; Esc in the pill still stops.');
   app.on('activate', ()=>{ if(BrowserWindow.getAllWindows().length===0) createWindow(); });
 });
-app.on('will-quit', ()=>{ stopStream('quit'); globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
+app.on('will-quit', ()=>{ stopStream('quit'); opencode.stopServer(); geminiLive.closeSingleton(); globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
 app.on('window-all-closed', ()=>{ if(process.platform!=='darwin') app.quit(); });

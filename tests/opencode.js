@@ -104,6 +104,7 @@ const calls = ()=> fs.existsSync(logFile)
     fs.readdirSync(os.tmpdir()).filter(f=>f.startsWith('opensky-frame-')), before);
 
   // --- missing binary honesty + failover to mock chain (no providers) ---
+  providers._planCache.clear(); // v0.5 plan cache would otherwise serve 'say hi'
   const noBinEnv = {PATH: root, OPENSKY_PROVIDER:'opencode'};
   r = await providers.planWithProviders('say hi', {env:noBinEnv, whichFn:()=>null});
   assert.strictEqual(r.steps, null);

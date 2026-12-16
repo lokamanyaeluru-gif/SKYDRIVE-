@@ -59,7 +59,24 @@ function mockPlan(prompt){
   const steps = parts.filter(x=>x.text).map(x => ({...mockOne(x.text), ...(x.parallel?{parallel:true}:{})}));
   return steps.length ? steps : [mockOne(p)];
 }
+// Speculative pre-plan cache: interim transcript plan is reused only on
+// an exact (normalised) final match — never executed from interim alone.
+const _speculative = new Map();
+async function preplan(prompt, opts){
+  const r = await plan(prompt, opts);
+  _speculative.set(String(prompt||'').trim().toLowerCase().replace(/\s+/g,' '),
+    {steps:r.steps, brain:r.brain, at:Date.now()});
+  if(_speculative.size > 20) _speculative.delete(_speculative.keys().next().value);
+  return {...r, speculative:true, executed:false};
+}
 async function plan(prompt, opts){
+  const specKey = String(prompt||'').trim().toLowerCase().replace(/\s+/g,' ');
+  const spec = _speculative.get(specKey);
+  if(spec && Date.now()-spec.at < 30000 && !(opts && opts.noCache)){
+    _speculative.delete(specKey);
+    return {steps:JSON.parse(JSON.stringify(spec.steps)), brain:spec.brain,
+      attempts:[{provider:spec.brain, ok:true, cached:true, speculative:true}], cached:true};
+  }
   try{
     const r = await providers.planWithProviders(prompt, opts);
     if(r && r.steps) return {steps:r.steps, brain:r.brain, attempts:r.attempts};
@@ -69,4 +86,4 @@ async function plan(prompt, opts){
   }catch(e){ /* fall through to mock, never dead-end the user */ }
   return {steps: mockPlan(prompt), brain:'mock', attempts:[]};
 }
-module.exports = { plan, mockPlan, mockOne };
+module.exports = { plan, preplan, mockPlan, mockOne, _speculative };

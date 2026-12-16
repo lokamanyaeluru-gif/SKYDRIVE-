@@ -5,6 +5,10 @@
 const cooldownUntil = new Map();
 const vision = require('./vision');
 const opencode = require('./opencode');
+const geminiLive = require('./gemini-live');
+const speed = require('./speed');
+const planCache = new speed.PlanCache({
+  ttlMs: Number(process.env.OPENSKY_PLAN_CACHE_TTL_MS || 300000)});
 function configuredProviders(env, opts){
   env = env || process.env; opts = opts || {};
   const wanted = (env.OPENSKY_PROVIDERS || env.OPENSKY_PROVIDER || '')
@@ -25,7 +29,14 @@ function configuredProviders(env, opts){
             !wanted.some(w=>all.includes(w))){ ocIncluded = true; ocFirst = true; }
   }
   if(ocIncluded) all.push('opencode');
-  const ordered = [...wanted.filter(p=>all.includes(p)), ...all.filter(p=>!wanted.includes(p))];
+  let ordered = [...wanted.filter(p=>all.includes(p)), ...all.filter(p=>!wanted.includes(p))];
+  // Gemini fast path (default): with GEMINI_API_KEY, Gemini Flash plans /
+  // sees first (fastest); OpenCode free models are the fallback. Only an
+  // explicit OPENSKY_PROVIDER=opencode or OPENSKY_GEMINI_FIRST=0 opts out.
+  const geminiFirst = env.GEMINI_API_KEY && ordered.includes('gemini') &&
+    String(env.OPENSKY_PROVIDER||'').toLowerCase().trim() !== 'opencode' &&
+    !['0','false','no','off'].includes(String(env.OPENSKY_GEMINI_FIRST ?? '1').toLowerCase().trim());
+  if(geminiFirst){ ordered = ordered.filter(p=>p!=='gemini'); ordered.unshift('gemini'); ocFirst = false; }
   if(ocFirst){
     const i = ordered.indexOf('opencode');
     if(i > 0){ ordered.splice(i,1); ordered.unshift('opencode'); }
@@ -38,13 +49,14 @@ async function callProvider(name, prompt, env, fetchFn, opts){
   if(name==='opencode')
     return opencode.callText(SYSTEM+'\n\nDo not use tools or edit files. Reply only with the JSON step array.\n\nTask: '+prompt, env, opts);
   if(name==='gemini'){
-    const models = (env.OPENSKY_GEMINI_MODELS || env.OPENSKY_MODEL || 'gemini-2.5-flash')
+    const models = (env.OPENSKY_GEMINI_MODELS || env.OPENSKY_GEMINI_FAST_MODEL || env.OPENSKY_MODEL || 'gemini-2.5-flash')
       .split(',').map(s=>s.trim()).filter(Boolean);
     let lastErr;
     for(const model of models){
       const r = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method:'POST', headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
-        body: JSON.stringify({contents:[{parts:[{text: SYSTEM+'\n\nTask: '+prompt}]}]})});
+        body: JSON.stringify({contents:[{parts:[{text: SYSTEM+'\n\nTask: '+prompt}]}],
+          generationConfig:{temperature:0, maxOutputTokens:1024, responseMimeType:'application/json'}})});
       if(r.status===429 || r.status===503){ lastErr = Object.assign(new Error(`gemini ${model} ${r.status}`),{status:r.status}); continue; }
       const j = await r.json();
       const text = j?.candidates?.[0]?.content?.parts?.map(x=>x.text).join('') || null;
@@ -79,23 +91,65 @@ function parseSteps(text){
 async function planWithProviders(prompt, opts){
   opts = opts || {}; const env = opts.env || process.env;
   const now = opts.now || Date.now();
-  const attempts = [];
-  for(const name of configuredProviders(env, opts)){
-    if((cooldownUntil.get(name)||0) > now){ attempts.push({provider:name, ok:false, error:'cooling down after 429/503'}); continue; }
+  const chain = configuredProviders(env, opts);
+  const cacheOn = !opts.noCache &&
+    !['0','false','no','off'].includes(String(env.OPENSKY_PLAN_CACHE ?? '1').toLowerCase().trim());
+  if(cacheOn){
+    const hit = planCache.get(prompt, chain, now);
+    if(hit) return {steps:hit.steps, brain:hit.brain, cached:true, cacheAgeMs:hit.cacheAgeMs,
+      attempts:[{provider:hit.brain, ok:true, cached:true, ms:0}]};
+  }
+  const usable = chain.filter(name=>{
+    return (cooldownUntil.get(name)||0) <= now; });
+  const attempts = chain.filter(n=>!usable.includes(n))
+    .map(name=>({provider:name, ok:false, error:'cooling down after 429/503'}));
+  const tryOne = async (name, signal)=>{
+    const t0 = Date.now();
     try{
-      const text = await callProvider(name, prompt, env, opts.fetchFn, opts);
+      const text = await callProvider(name, prompt, env, opts.fetchFn, {...opts, signal});
       const steps = parseSteps(text);
-      if(steps){ attempts.push({provider:name, ok:true}); return {steps, brain:name, attempts}; }
-      attempts.push({provider:name, ok:false, error:'unparseable plan'});
+      if(!steps) throw new Error('unparseable plan');
+      speed.latencyStats.record('brain', Date.now()-t0);
+      return {steps, brain:name, ms:Date.now()-t0};
     }catch(e){
-      attempts.push({provider:name, ok:false, error:String(e.message||e)});
       if(e.status===429 || e.status===503)
         cooldownUntil.set(name, now + Number(env.OPENSKY_COOLDOWN_MS||60000));
+      throw e;
+    }
+  };
+  // Optional race: first success wins (costs quota on every racer).
+  const raceOn = ['1','on','true','yes'].includes(String(env.OPENSKY_PROVIDER_RACE||'').toLowerCase().trim());
+  if(raceOn && usable.length > 1){
+    const r = await speed.raceProviders(usable.map(name=>({name, run:(signal)=>tryOne(name, signal)})));
+    attempts.push(...r.attempts);
+    if(r.value){
+      if(cacheOn) planCache.set(prompt, chain, r.value, now);
+      return {steps:r.value.steps, brain:r.value.brain, attempts, raced:true};
+    }
+    return {steps:null, brain:null, attempts, raced:true};
+  }
+  for(const name of usable){
+    try{
+      const r = await tryOne(name);
+      attempts.push({provider:name, ok:true, ms:r.ms});
+      if(cacheOn) planCache.set(prompt, chain, r, now);
+      return {steps:r.steps, brain:name, attempts};
+    }catch(e){
+      attempts.push({provider:name, ok:false, error:String(e.message||e)});
     }
   }
   return attempts.length ? {steps:null, brain:null, attempts} : null;
 }
-module.exports = { configuredProviders, callProvider, parseSteps, planWithProviders, SYSTEM, _cooldownUntil: cooldownUntil };
+// Warm caches in background (model list / status) so first task is fast.
+function prefetch(env, opts){
+  env = env || process.env; opts = opts || {};
+  const jobs = [];
+  if(opencode.mode(env) !== 'off' && opencode.findBinary(env, opts))
+    jobs.push(opencode.discoverModels(env, opts).catch(()=>null));
+  return Promise.all(jobs).then(()=>({prefetched:jobs.length}));
+}
+module.exports = { configuredProviders, callProvider, parseSteps, planWithProviders, prefetch,
+  SYSTEM, _cooldownUntil: cooldownUntil, _planCache: planCache };
 
 // --- Vision brain: screenshot + instruction -> one structured action ---
 function dataUrlParts(dataUrl){
@@ -104,12 +158,13 @@ function dataUrlParts(dataUrl){
 }
 async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
   env = env || process.env; fetchFn = fetchFn || fetch; opts = opts || {};
+  if(name==='gemini-live') return geminiLive.callVision(frame, prompt, env, opts);
   if(name==='opencode')
     return opencode.callVision(frame, prompt+'\nDo not use tools or edit files. Reply only with the action JSON for the attached screenshot.', env, opts);
   const parts = dataUrlParts(frame && frame.dataUrl);
   if(!parts) throw new Error('No screenshot data URL to send to vision provider');
   if(name==='gemini'){
-    const models = (env.OPENSKY_GEMINI_VISION_MODELS || env.OPENSKY_GEMINI_MODELS || env.OPENSKY_MODEL || 'gemini-2.5-flash')
+    const models = (env.OPENSKY_GEMINI_VISION_MODELS || env.OPENSKY_GEMINI_FAST_MODEL || env.OPENSKY_GEMINI_MODELS || env.OPENSKY_MODEL || 'gemini-2.5-flash')
       .split(',').map(s=>s.trim()).filter(Boolean);
     let lastErr;
     for(const model of models){
@@ -117,7 +172,7 @@ async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
         method:'POST', headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
         body: JSON.stringify({contents:[{parts:[{text:prompt},
           {inlineData:{mimeType:parts.mime, data:parts.base64}}]}],
-          generationConfig:{responseMimeType:'application/json'}})});
+          generationConfig:{responseMimeType:'application/json', temperature:0, maxOutputTokens:512}})});
       if(r.status===429 || r.status===503){ lastErr = Object.assign(new Error(`gemini vision ${model} ${r.status}`),{status:r.status}); continue; }
       const j = await r.json();
       const text = j?.candidates?.[0]?.content?.parts?.map(x=>x.text).join('') || null;
@@ -145,19 +200,25 @@ async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
 // {action, brain, attempts} or honest no-vision when no provider/key.
 async function decideVisionAction(frame, instruction, history, opts){
   opts = opts || {}; const env = opts.env || process.env; const now = opts.now || Date.now();
-  const names = configuredProviders(env, opts);
+  let names = configuredProviders(env, opts);
+  if(geminiLive.enabled(env)) names = ['gemini-live', ...names.filter(n=>n!=='gemini-live')];
   if(!names.length) return {action:null, brain:null, configured:false, attempts:[],
     message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models (OPENSKY_PROVIDER=opencode). Nothing was clicked.'};
   const prompt = vision.VISION_SYSTEM + '\n\nInstruction: ' + instruction +
     (history && history.length ? '\nSteps already taken (with screen-diff proof): ' + JSON.stringify(history.slice(-8)) : '') +
-    '\nReply with the single next action JSON now.';
+    '\nReply with the next action JSON (or a short predictable batch) now.';
   const attempts = [];
   for(const name of names){
     if((cooldownUntil.get(name)||0) > now){ attempts.push({provider:name,ok:false,error:'cooling down after 429/503'}); continue; }
     try{
+      const t0 = Date.now();
       const text = await callVisionProvider(name, frame, prompt, env, opts.fetchFn, opts);
-      const action = vision.parseVisionAction(text);
-      if(action){ attempts.push({provider:name,ok:true}); return {action, brain:name, attempts}; }
+      const maxBatch = Number(env.OPENSKY_CU_BATCH || 4);
+      const actions = vision.parseVisionActions(text, maxBatch);
+      const action = actions && actions[0];
+      if(action){ const ms = Date.now()-t0; speed.latencyStats.record('brain', ms);
+        attempts.push({provider:name,ok:true,ms});
+        return {action, actions, brain:name, attempts, brainMs:ms}; }
       attempts.push({provider:name,ok:false,error:'unparseable vision action: '+String(text).slice(0,200)});
     }catch(e){
       attempts.push({provider:name,ok:false,error:String(e.message||e)});

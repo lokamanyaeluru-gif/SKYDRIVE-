@@ -1,6 +1,6 @@
 {
   "author": "Lokamanya Eluru",
-  "description": "Open-source Jarvis/Skydive-style desktop agent: floating pill, voice, hands-off tasks with safety approvals and human takeover. Omarchy Linux + Windows.",
+  "description": "Open-source Jarvis/Skydive-style desktop agent: floating pill, voice, hands-off tasks with safety approvals and human takeover. Linux + Windows.",
   "devDependencies": {
     "electron": "^33.2.0",
     "electron-builder": "^24.13.3"
@@ -15,12 +15,13 @@
     "check": "node tests/check-syntax.js",
     "dev": "electron . --dev",
     "start": "electron .",
-    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js && node tests/v04.js && node tests/opencode.js",
+    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js && node tests/v04.js && node tests/opencode.js && node tests/v05.js",
     "pack": "electron-builder --dir",
     "dist:win": "electron-builder --win nsis",
-    "dist:linux": "electron-builder --linux AppImage"
+    "dist:linux": "electron-builder --linux AppImage",
+    "bench": "node scripts/bench.js"
   },
-  "version": "0.4.1",
+  "version": "0.5.0",
   "build": {
     "appId": "com.lokamanya.opensky",
     "productName": "opensky",

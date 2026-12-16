@@ -7,7 +7,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.4.1).
+> **Honest status:** this is the cross-platform Electron build (v0.5.0).
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -32,7 +32,7 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
 | Voice | ✅ Push-to-talk Web Speech STT, interim transcript with **speculative pre-plan (never executed; final only)**, WebAudio VAD silence detection, **barge-in** (speech stops TTS/agent), latency STT→plan→action in audit/status, **silent by default**; Whisper/Kokoro/Piper sidecar interface |
-| Brain | ✅ **OpenCode CLI free models** (auto when `opencode` on PATH + no Gemini/OpenRouter key; free-only by default, daily-limit rotation) / Gemini / OpenRouter / OpenAI-compatible with 429/503 failover + cooldown; mock offline planner with no key |
+| Brain | ✅ **Gemini Flash first when `GEMINI_API_KEY` is set** (fastest planning/vision; Gemini Live optional), **OpenCode CLI free models** as fallback (free-only, daily-limit rotation, serve-mode reuse) / OpenRouter / OpenAI-compatible, 429/503 failover + cooldown; mock offline planner with no key |
 | Memory | ✅ Markdown memory (`memory/MEMORY.md`), remember/recall |
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
 | Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
@@ -113,9 +113,26 @@ With no key, the **mock planner** handles `open https://…`, `open terminal`,
 (`research gta 6 in the meantime remember …`), and routes send/delete/pay
 to the approval gate.
 
-Real brain, free first — **OpenCode CLI free models** (v0.4.1). Install
-OpenCode, sign in once inside it, and opensky auto-uses its free models
-when no Gemini/OpenRouter key is set:
+**Fastest: Gemini API.** Put `GEMINI_API_KEY` in `.env` and Gemini Flash
+is auto-selected first for planning and vision (`status` shows
+`brain=gemini` and `last brain ms`). OpenCode free models stay as the
+fallback. Test it yourself:
+```bash
+cp .env.example .env
+# edit .env, set exactly one line:  GEMINI_API_KEY=YOUR_KEY_HERE
+npm install
+npm start
+# in the pill:  status            -> brain=gemini, last brain ms: —
+#               what is on my screen
+#               status            -> last brain ms: <measured>
+# optional streaming vision: OPENSKY_GEMINI_LIVE=1 in .env, restart
+```
+The key is read from `.env`/shell only, sent only to Google's API, and
+never logged or shown in `status`. Never commit `.env`.
+
+Free fallback — **OpenCode CLI free models**. Install OpenCode, sign in
+once inside it, and opensky auto-uses its free models when no
+Gemini/OpenRouter key is set (or after Gemini fails/cools down):
 ```bash
 # Omarchy/Linux
 curl -fsSL https://opencode.ai/v2/install | bash   # or: npm i -g @opencode/cli
@@ -144,14 +161,9 @@ may require Console sign-in (a signed-out provider may not even appear
 in `opencode models`), and prompts sent to free models may be used for
 training — do not send secrets, passwords, or private files through them.
 
-Or copy `.env.example` to `.env` (never commit `.env`) and set a key.
-Providers fail over in `OPENSKY_PROVIDERS` order on 429/503 with a
-cooldown, then fall back to mock — the task never dead-ends:
-```bash
-cp .env.example .env
-# Gemini, OpenRouter, and/or any OpenAI-compatible endpoint:
-GEMINI_API_KEY=... OPENROUTER_API_KEY=... npm start
-```
+Providers fail over on 429/503 with a cooldown, then fall back to mock —
+the task never dead-ends. `OPENSKY_PROVIDER=opencode` forces OpenCode
+first; `OPENSKY_GEMINI_FIRST=0` respects `OPENSKY_PROVIDERS` order as-is.
 The brain must return a JSON step plan; the same SafetyGate applies no
 matter what the model asks for.
 
@@ -186,9 +198,10 @@ failing honestly if absent. Check what's installed:
 
 ## Live vision + hands (computer-use)
 
-Loop: **observe_screen → vision decides one action (norm1000 coords) →
-your approval (bounded session, max steps) → hands gesture → observe
-again → visual-diff proof → adapt/retry**. A step is verified only with
+Loop: **observe_screen → vision decides 1–4 batched actions (norm1000
+coords) → your approval (bounded session, max steps) → hands gestures
+back-to-back → adaptive settle (poll diff until change) → one
+visual-diff proof per batch → adapt/retry**. A step is verified only with
 backend success **and** a post-action screenshot. Mouse takeover / Esc /
 Stop aborts; our own cursor moves don't count as takeover. Screenshot-
 first: no AT-SPI/X11 element probing. Frames are cached in memory only,
@@ -198,9 +211,9 @@ Try: `what is on my screen` (approval → capture metadata),
 `teach me where the Export button is`, `click Export in the app`
 (approval → up to `OPENSKY_CU_MAX_STEPS`, default 12, gestures).
 
-Needs a vision brain: OpenCode CLI free model (above, screenshot attached
-via `-f`; model must support images), or a vision key in `.env`:
-`GEMINI_API_KEY`, `OPENROUTER_API_KEY` (vision model,
+Needs a vision brain: `GEMINI_API_KEY` in `.env` (Gemini Flash vision
+first, fastest), OpenCode CLI free model (fallback, screenshot attached
+via `-f`; model must support images), `OPENROUTER_API_KEY` (vision model,
 `OPENSKY_OPENROUTER_VISION_MODEL`), or `OPENAI_API_KEY`.
 Mock brain has no vision and says so.
 
@@ -231,6 +244,39 @@ on Linux; it has **not yet been run on a real Linux/Windows
 laptop** — first run: `status`, `what is on my screen`, then a harmless
 `click` task and watch the diff proof in the summary/audit log.
 
+## Speed (v0.5)
+
+What got faster, and honest estimates (real latency = local overhead +
+brain round-trip; measure yours with `status` → `last brain ms`):
+
+| Path | Typical brain latency | Notes |
+|---|---|---|
+| Gemini Flash REST (default with key) | ~1–3 s/step | Smaller 960px JPEG frames, JSON mode, plan cache |
+| Gemini Live (`OPENSKY_GEMINI_LIVE=1`) | ~0.5–2 s/step | One persistent WebSocket, sampled frames, no per-step connect; Live video is processed ~1 fps server-side |
+| OpenCode serve mode | ~1–5 s/step | One reused `opencode serve` process, no CLI cold-start per step |
+| OpenCode CLI spawn (fallback) | ~2–8 s/step | Free models, daily limits |
+| Plan cache hit / speculative pre-plan | ~0 ms brain | Repeated instruction or exact interim-transcript match |
+| Batched actions (up to 4) | 1 brain call per batch | e.g. click → type → Enter, one diff proof at the end |
+| Adaptive settle | ~40–200 ms typical | Polls diff until screen changes; was a fixed 450 ms sleep |
+
+Local overhead is tiny (`npm run bench`, mock providers): planner
+~0.01 ms, frame diff ~0.15 ms, plan-cache hit ~0.1 ms, batch-of-3 loop
+~43 ms with adaptive settle vs ~470 ms with the old fixed settle.
+This is **not** Skydive-speed yet: Skydive streams live video+voice
+into its model continuously. opensky's remaining gap is brain
+round-trip per step/batch, not local code.
+
+Speed knobs (`.env`): `OPENSKY_CAPTURE_WIDTH=960`,
+`OPENSKY_JPEG_QUALITY=0.6`, `OPENSKY_MOTION_THRESHOLD=0.002`,
+`OPENSKY_CROP_TO_CHANGE=1` (send only changed region, coords remapped),
+`OPENSKY_CU_BATCH=4`, `OPENSKY_CU_SETTLE_MS=900` (adaptive budget),
+`OPENSKY_PLAN_CACHE=1`, `OPENSKY_PROVIDER_RACE=1` (first provider wins;
+burns quota on every racer), `OPENSKY_OPENCODE_SERVE=auto|off`,
+`OPENSKY_OPENCODE_SERVER=http://127.0.0.1:4096` (external server),
+`OPENSKY_GEMINI_LIVE=1`, `OPENSKY_GEMINI_LIVE_MODEL=<live model>`,
+`OPENSKY_GEMINI_FAST_MODEL=gemini-2.5-flash`. Dashboard in the pill
+shows stream fps/age plus last brain/step ms.
+
 ## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
 argv templates are env-configurable because these CLIs evolve:
@@ -256,7 +302,9 @@ src/preload.js         Safe bridge (contextIsolation, no node in renderer)
 src/renderer/          Pill + chat, push-to-talk, approval modal, teach overlay
 src/agent/planner.js   Mock planner (chained/parallel) + provider dispatch
 src/agent/providers.js OpenCode/Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
-src/agent/opencode.js  OpenCode CLI free models: discovery, free-only, rotation, vision -f
+src/agent/opencode.js  OpenCode free models: discovery, free-only, rotation, serve reuse, vision -f
+src/agent/gemini-live.js Gemini Live WebSocket vision (optional, env-gated)
+src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
 src/agent/vision.js    norm1000 mapping, frame cache, visual diff, action parsing
@@ -274,7 +322,7 @@ src/agent/config.js    .env loader (shell env wins)
 src/agent/audit.js     Append-only audit log (logs/audit.log, gitignored)
 src/adapters/index.js  Cua / agent-browser / agent-reach CLIs + MCP client
 src/voice/sidecar.js   Whisper/Kokoro/Piper detection + invocation
-scripts/               check-voice.sh / .ps1 (installs nothing)
+scripts/               bench.js (mock latency bench), check-voice.sh / .ps1
 tests/                 Syntax check + smoke + Windows-parity tests (no Electron needed)
 build/icon.png         App/tray/packaging icon (electron-builder derives .ico)
 ```
@@ -293,15 +341,15 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands + OpenCode free models (fake binary)
+                # + Windows parity + vision/hands + OpenCode (fake binary) + v0.5 speed
+npm run bench   # mock-provider latency table (local overhead)
 ```
 
 ## Roadmap
 1. Verify stream+vision+hands GUI on real Omarchy/Hyprland + Windows;
-   tune stream fps/capture/settle on the RTX 4050 laptop; multi-monitor.
-2. Model-native live video/voice streaming (Gemini Live / Realtime) —
-   current stream is sampled frames to a vision model, so real latency
-   depends on provider/model, not just this code.
+   tune stream fps/capture/settle on real hardware; multi-monitor.
+2. Model-native live voice+video (Gemini Live audio in/out, wake word) —
+   v0.5 Live is sampled frames + text actions over one WebSocket.
 3. Native app APIs where available (Premiere/Illustrator scripting,
    Gmail/WhatsApp connectors) instead of vision-only skills.
 4. Local voice sidecar in renderer (faster-whisper), wake word,

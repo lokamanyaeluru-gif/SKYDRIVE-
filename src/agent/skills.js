@@ -73,7 +73,19 @@ function buildSkillInstruction(skillId, params, original){
 const ordinal = (t)=>{ const m=String(t).match(/\b(first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))\b/i); return m?m[1].toLowerCase():null; };
 // Route a prompt to a skill, or null. Deliberately specific: generic
 // "send a message to Karan" stays the send connector action.
+const _routeCache = new Map();
 function routeSkill(prompt){
+  const cacheKey = String(prompt||'').trim().toLowerCase();
+  if(_routeCache.has(cacheKey)){
+    const v = _routeCache.get(cacheKey);
+    return v ? JSON.parse(JSON.stringify(v)) : null;
+  }
+  const routed = routeSkillUncached(prompt);
+  if(_routeCache.size > 200) _routeCache.clear();
+  _routeCache.set(cacheKey, routed ? JSON.parse(JSON.stringify(routed)) : null);
+  return routed;
+}
+function routeSkillUncached(prompt){
   const p = String(prompt||'').trim(); const low = p.toLowerCase(); let m;
   if(/premiere|video editor|edit (the |my )?video|import .+ (and|then) (cut|edit|export)|export (the |this )?video|add captions/.test(low)){
     const file = (p.match(/(?:file|import|clip)\s+["']?([\w.\- ]+\.\w{2,4})["']?/i)||[])[1];
@@ -110,4 +122,4 @@ function routeSkill(prompt){
   }
   return null;
 }
-module.exports = { SKILLS, routeSkill, buildSkillInstruction, fill };
+module.exports = { SKILLS, routeSkill, buildSkillInstruction, fill, _routeCache };

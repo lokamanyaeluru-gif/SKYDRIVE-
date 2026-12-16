@@ -7,16 +7,18 @@
 // in memory only. Vision loop consumes latest streamed frame when fresh,
 // otherwise falls back to screenshot capture (computer-use.js).
 const vision = require('./vision');
+const { jpegQuality, captureWidth } = require('./speed');
 
 function targetFps(env){
   env = env || process.env;
   const n = Number(env.OPENSKY_STREAM_FPS || 8);
   return Math.max(1, Math.min(30, Number.isFinite(n) && n > 0 ? n : 8));
 }
-function maxWidth(env){
+function maxWidth(env){ return captureWidth(env); } // default 960 (v0.5, was 1280)
+function motionThreshold(env){
   env = env || process.env;
-  const n = Number(env.OPENSKY_STREAM_WIDTH || env.OPENSKY_CAPTURE_WIDTH || 1280);
-  return Math.max(320, Math.min(3840, Number.isFinite(n) && n > 0 ? n : 1280));
+  const n = Number(env.OPENSKY_MOTION_THRESHOLD ?? 0.002);
+  return Number.isFinite(n) && n>=0 ? Math.min(0.5,n) : 0.002;
 }
 // Downscale dimensions preserving aspect; never upscale.
 function downscaleDims(width, height, maxW){
@@ -32,16 +34,21 @@ class FrameSampler {
     opts = opts || {};
     this.fps = opts.fps || targetFps(opts.env);
     this.minIntervalMs = 1000 / this.fps;
-    this.motionThreshold = opts.motionThreshold == null ? 0.001 : opts.motionThreshold;
+    this.motionThreshold = opts.motionThreshold == null ? motionThreshold(opts.env) : opts.motionThreshold;
     this.lastSampleAt = 0;
     this.lastFrame = null;
-    this.sampled = 0; this.skippedRate = 0; this.skippedUnchanged = 0;
+    this.sampled = 0; this.skippedRate = 0; this.skippedUnchanged = 0; this.skippedDuplicate = 0; this.lastHash = null;
   }
   // Returns {accept, reason, diff}. now injectable for tests.
   offer(frame, now){
     now = now == null ? Date.now() : now;
     if(now - this.lastSampleAt < this.minIntervalMs){
       this.skippedRate++; return {accept:false, reason:'rate-limit'};
+    }
+    // Exact dedupe first (cheap hash): identical frame never goes to a brain.
+    const hash = frame ? (frame.hash || vision.hashFrame(frame)) : null;
+    if(hash && hash === this.lastHash){
+      this.skippedDuplicate++; return {accept:false, reason:'duplicate-frame', hash};
     }
     let diff = null;
     if(this.lastFrame && frame){
@@ -52,11 +59,12 @@ class FrameSampler {
         return {accept:false, reason:'unchanged', diff};
       }
     }
-    this.lastSampleAt = now; this.lastFrame = frame; this.sampled++;
+    this.lastSampleAt = now; this.lastFrame = frame; this.lastHash = hash; this.sampled++;
     return {accept:true, reason:'sampled', diff};
   }
   stats(){ return {fps:this.fps, sampled:this.sampled,
-    skipped_rate:this.skippedRate, skipped_unchanged:this.skippedUnchanged}; }
+    skipped_rate:this.skippedRate, skipped_unchanged:this.skippedUnchanged,
+      skipped_duplicate:this.skippedDuplicate, motion_threshold:this.motionThreshold}; }
 }
 
 class ScreenStreamCache {
@@ -94,6 +102,8 @@ class ScreenStreamCache {
       capturedAt: new Date(Number.isFinite(capturedMs) ? capturedMs : now).toISOString(),
       receivedAt: new Date(now).toISOString(),
       source: 'stream',
+      cropHint: (this.env.OPENSKY_CROP_TO_CHANGE==='1' && verdict.diff && verdict.diff.region)
+        ? verdict.diff.region : (frame.cropHint || null),
       diff: verdict.diff || (this.latestFrame ? vision.diffFrames(this.latestFrame, frame)
         : {screen_changed:false, diff_ratio:0, method:'first-frame'})};
     this.latestFrame = stored;
@@ -131,4 +141,4 @@ class ScreenStreamCache {
       hash:f ? f.hash : null};
   }
 }
-module.exports = { FrameSampler, ScreenStreamCache, targetFps, maxWidth, downscaleDims };
+module.exports = { FrameSampler, ScreenStreamCache, targetFps, maxWidth, downscaleDims, motionThreshold, jpegQuality };

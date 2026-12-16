@@ -107,18 +107,19 @@ async function startStreamUi(){
     const canvas=document.createElement('canvas');
     streamTimer=setInterval(async()=>{
       if(!streamOn || video.videoWidth===0) return;
-      const maxW=1280, scale=Math.min(1, maxW/video.videoWidth);
+      const maxW=960, scale=Math.min(1, maxW/video.videoWidth); // v0.5 smaller frames
       canvas.width=Math.round(video.videoWidth*scale);
       canvas.height=Math.round(video.videoHeight*scale);
       canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
       const r=await window.opensky.streamFrame({
-        dataUrl:canvas.toDataURL('image/jpeg',0.7),
+        dataUrl:canvas.toDataURL('image/jpeg',0.6),
         width:canvas.width, height:canvas.height, capturedAt:Date.now(),
         display:{bounds:{x:0,y:0,width:screen.width,height:screen.height},
                  workArea:{x:0,y:0,width:screen.availWidth,height:screen.availHeight},
                  scaleFactor:window.devicePixelRatio||1}});
       if(r && r.stats) $('dash').textContent=
         `stream: ${r.stats.measured_fps}/${r.stats.target_fps} fps · frame age ${r.stats.last_frame_age_ms}ms · latency ${r.stats.last_latency_ms}ms`;
+      refreshDash();
     }, 125);
     streamTrack.onended=()=>stopStreamUi();
   }catch(e){ log('Stream could not start: '+e.message+' (portal/permission?). Screenshot vision still works.'); }
@@ -165,5 +166,14 @@ async function run(){
     log(`(brain: ${brain})`);
   }catch(e){ log('Error: '+e.message); }
   working=false; setState('idle'); nextApproval();
+}
+let dashAt=0;
+async function refreshDash(){
+  const now=Date.now(); if(now-dashAt<2000) return; dashAt=now;
+  try{ const s=await window.opensky.status();
+    const sp=s.dashboard && s.dashboard.speed;
+    if(sp && sp.last_brain_ms!=null)
+      $('dash').textContent += ` · brain ${sp.last_brain_ms}ms · step ${sp.last_step_ms==null?'—':sp.last_step_ms+'ms'}`;
+  }catch(_){}
 }
 log('Hey, I\'m opensky. Say the word — I\'ll do it, ask before sending/deleting/paying, and let go the moment you move the mouse or press Esc. Silent by default; tick "voice reply" if you want me to talk.');

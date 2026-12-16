@@ -11,7 +11,7 @@
 // the child process environment, never logged or stored by opensky.
 // execFile only, no shell. cwd is the opensky workspace jail so the
 // OpenCode agent's own file tools cannot wander the whole disk.
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const crypto = require('crypto');
 const adapters = require('../adapters');
@@ -204,6 +204,126 @@ function workspaceCwd(env, opts){
   const ws = path.join(process.cwd(), 'workspace-data');
   return fs.existsSync(ws) ? ws : process.cwd();
 }
+
+// --- Serve mode (v0.5): reuse one `opencode serve` process instead of
+// cold-starting the CLI per step. External server via
+// OPENSKY_OPENCODE_SERVER=http://127.0.0.1:4096, else auto-start a child
+// (OPENSKY_OPENCODE_SERVE=off disables). Run flag differs by version:
+// newer `--server <url>`, older `--attach <url>` — detected from
+// `opencode run --help` once and cached. Any serve failure falls back to
+// plain CLI spawn; the child is killed on quit (stopServer / exit hook).
+const serveState = {child:null, url:null, flag:null, flagBinary:null,
+  starting:null, owned:false, external:false, lastError:null};
+const flagCache = new Map();
+function serveEnabled(env){
+  env = env || process.env;
+  return !['0','false','no','off'].includes(
+    String(env.OPENSKY_OPENCODE_SERVE ?? 'auto').toLowerCase().trim());
+}
+async function detectRunFlag(binary, env, opts){
+  opts = opts || {};
+  if(flagCache.has(binary)) return flagCache.get(binary);
+  let flag = null;
+  try{
+    const r = await runExec(binary, ['run','--help'],
+      {...opts, env, cwd:workspaceCwd(env, opts),
+       timeout:Number(env.OPENSKY_OPENCODE_HELP_TIMEOUT_MS||8000)});
+    const help = stripAnsi((r.stdout||'')+'\n'+(r.stderr||''));
+    if(/--server\b/.test(help)) flag = '--server';
+    else if(/--attach\b/.test(help)) flag = '--attach';
+  }catch(_){ flag = null; }
+  flagCache.set(binary, flag);
+  return flag;
+}
+async function healthCheck(url, env, opts){
+  opts = opts || {};
+  const fetchFn = opts.fetchFn || (typeof fetch!=='undefined' ? fetch : null);
+  if(!fetchFn) return false;
+  const timeoutMs = Number((env||{}).OPENSKY_OPENCODE_HEALTH_TIMEOUT_MS || 1500);
+  for(const pathSuffix of ['/global/health','/health','/']){
+    try{
+      const ctrl = typeof AbortController!=='undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(()=>ctrl.abort(), timeoutMs) : null;
+      const r = await fetchFn(url.replace(/\/$/,'')+pathSuffix,
+        ctrl ? {signal:ctrl.signal} : undefined);
+      if(timer) clearTimeout(timer);
+      if(r && (r.status===200 || r.ok)) return true;
+    }catch(_){ /* try next path */ }
+  }
+  return false;
+}
+async function ensureServer(env, opts){
+  env = env || process.env; opts = opts || {};
+  if(!serveEnabled(env) && !env.OPENSKY_OPENCODE_SERVER) return null;
+  const binary = findBinary(env, opts);
+  if(!binary) return null;
+  const flag = await detectRunFlag(binary, env, opts);
+  if(!flag) return null; // version without attach/server: CLI spawn path
+  if(serveState.url && serveState.flag===flag){
+    if(await healthCheck(serveState.url, env, opts)) return {...serveState};
+    serveState.url = null; serveState.child = null; serveState.owned = false;
+  }
+  if(serveState.starting) return serveState.starting;
+  serveState.starting = (async()=>{
+    const external = String(env.OPENSKY_OPENCODE_SERVER||'').trim();
+    if(external){
+      if(await healthCheck(external, env, opts)){
+        Object.assign(serveState,{url:external, flag, owned:false, external:true, child:null});
+        return {...serveState};
+      }
+      serveState.lastError = 'OPENSKY_OPENCODE_SERVER '+external+' did not answer health check; falling back to CLI spawn.';
+      return null;
+    }
+    if(!serveEnabled(env)) return null;
+    const port = Number(env.OPENSKY_OPENCODE_PORT || 4096);
+    const url = `http://127.0.0.1:${port}`;
+    if(await healthCheck(url, env, opts)){ // already running (user-started)
+      Object.assign(serveState,{url, flag, owned:false, external:true, child:null});
+      return {...serveState};
+    }
+    const spawnFn = opts.spawnFn || ((file,args,o)=>{
+      const spec = adapters.spawnSpec(file, args, {env, platform:opts.platform});
+      return spawn(spec.file, spec.args, {...spec.options, ...o});
+    });
+    let child;
+    try{
+      child = spawnFn(binary, ['serve','--port',String(port),'--hostname','127.0.0.1'],
+        {cwd:workspaceCwd(env, opts), env:{...process.env, ...env},
+         stdio:'ignore', detached:false});
+    }catch(e){ serveState.lastError = String(e.message||e); return null; }
+    if(!child || typeof child.on!=='function'){ serveState.lastError='serve spawn failed'; return null; }
+    let exited = false;
+    child.on('exit', ()=>{ exited=true;
+      if(serveState.child===child){ serveState.child=null; serveState.url=null; serveState.owned=false; } });
+    child.on('error', ()=>{ exited=true; });
+    const deadline = Date.now() + Number(env.OPENSKY_OPENCODE_SERVE_TIMEOUT_MS || 20000);
+    while(Date.now() < deadline && !exited){
+      if(await healthCheck(url, env, opts)){
+        Object.assign(serveState,{url, flag, owned:true, external:false, child});
+        if(!serveState._exitHook){ serveState._exitHook = true;
+          process.once('exit', ()=>stopServer()); }
+        return {...serveState};
+      }
+      await new Promise(r=>setTimeout(r, 200));
+    }
+    serveState.lastError = exited ? 'opencode serve exited before health check; falling back to CLI spawn.'
+      : 'opencode serve health check timed out; falling back to CLI spawn.';
+    try{ child.kill(); }catch(_){}
+    return null;
+  })().finally(()=>{ serveState.starting = null; });
+  return serveState.starting;
+}
+function stopServer(){
+  const child = serveState.child;
+  serveState.child = null; serveState.url = null; serveState.owned = false;
+  if(child){ try{ child.kill(); }catch(_){} return true; }
+  return false;
+}
+function serverStatus(){
+  return {url:serveState.url, flag:serveState.flag, owned:serveState.owned,
+    external:serveState.external, running:!!serveState.url, lastError:serveState.lastError};
+}
+
 async function runPrompt(prompt, env, opts){
   env = env || process.env; opts = opts || {};
   const {binary, models} = await discoverModels(env, opts);
@@ -220,14 +340,31 @@ async function runPrompt(prompt, env, opts){
   const queue = usable.length ? usable : candidates;
   const timeout = Number(env.OPENSKY_OPENCODE_TIMEOUT_MS || 120000);
   const errors = [];
+  let server = null;
+  try{ server = await ensureServer(env, opts); }catch(_){ server = null; }
   for(const model of queue){
-    const args = ['run','--format','json','--model',model];
-    if(opts.imagePath) args.push('-f', opts.imagePath);
-    args.push(String(prompt));
-    const r = await runExec(binary, args, {...opts, env, timeout,
-      cwd:workspaceCwd(env, opts), childEnv:{...process.env, ...env}});
-    const outText = r.ok ? parseRunOutput(r.stdout) : null;
-    if(outText) return {text:outText, model, binary};
+    const runOnce = async (srv)=>{
+      const args = ['run','--format','json','--model',model];
+      if(srv && srv.url && srv.flag) args.push(srv.flag, srv.url);
+      if(opts.imagePath) args.push('-f', opts.imagePath);
+      args.push(String(prompt));
+      return runExec(binary, args, {...opts, env, timeout,
+        cwd:workspaceCwd(env, opts), childEnv:{...process.env, ...env}});
+    };
+    let r = await runOnce(server);
+    let outText = r.ok ? parseRunOutput(r.stdout) : null;
+    if(!outText && server){
+      // Serve path failed (stale server / flag mismatch): one CLI retry.
+      const detail0 = stripAnsi([r.stderr, r.stdout].filter(Boolean).join('\n'));
+      if(/connect|ECONNREFUSED|fetch failed|server|attach/i.test(detail0) || !r.ok){
+        if(serveState.owned) stopServer(); else { serveState.url=null; }
+        server = null;
+        r = await runOnce(null);
+        outText = r.ok ? parseRunOutput(r.stdout) : null;
+      }
+    }
+    if(outText) return {text:outText, model, binary, viaServer:!!server,
+      serverUrl: server ? server.url : null};
     const detail = stripAnsi([r.stderr, r.ok?'':r.stdout].filter(Boolean).join('\n')).trim().slice(0,500);
     const msg = `opencode ${model} failed${detail?': '+detail:' (no output)'}`;
     errors.push(msg);
@@ -279,12 +416,13 @@ async function status(env, opts){
     let selected = null, selectError = null;
     try{ selected = selectModels(models, env)[0] || null; }
     catch(e){ selectError = e.message; }
-    return {ok:!!selected, configured:true, mode:m, binary, freeCount:free.length,
+    return {ok:!!selected, configured:true, mode:m, binary, server:serverStatus(), freeCount:free.length,
       freeModels:free.map(x=>x.id), selected,
       message:`opencode brain: found at ${binary} (mode ${m}, free-only ${freeOnly(env)?'on':'off'}); ` +
         `${free.length} free model(s) listed${free.length?': '+free.slice(0,6).map(x=>x.id).join(', '):''}; ` +
         (selected ? `selected ${selected}.` : 'no usable free model selected.') +
         (selectError ? ' ' + selectError : '') +
+        (serveState.url ? ` Serve mode: ${serveState.url} (${serveState.flag}${serveState.owned?', auto-started':''}).` : '') +
         ' Free models have daily limits and may use prompts for training — do not send secrets.'};
   }catch(e){
     return {ok:false, configured:true, mode:m, binary, message:'opencode brain: ' + e.message};
@@ -292,4 +430,6 @@ async function status(env, opts){
 }
 module.exports = { mode, freeOnly, findBinary, parseModels, selectModels, discoverModels,
   parseRunOutput, runPrompt, callText, callVision, status, isFreeId, stripAnsi,
-  INSTALL_HINT, LIMIT_RE, _discoveryCache:discoveryCache, _modelCooldownUntil:modelCooldownUntil };
+  ensureServer, stopServer, serverStatus, detectRunFlag, healthCheck, serveEnabled,
+  INSTALL_HINT, LIMIT_RE, _discoveryCache:discoveryCache, _modelCooldownUntil:modelCooldownUntil,
+  _flagCache:flagCache, _serveState:serveState };
