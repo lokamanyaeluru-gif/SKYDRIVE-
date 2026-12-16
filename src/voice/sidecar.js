@@ -2,7 +2,7 @@
 /**
  * Local voice sidecar interface (Whisper STT / Kokoro-or-Piper TTS).
  * Renderer default is Web Speech API + optional speechSynthesis, with
- * SILENT mode (no TTS) as the default, matching Lokamanya's preference.
+ * SILENT mode (no TTS) as the default, by default.
  * This module detects local binaries and invokes env-configured templates;
  * if nothing is installed it fails honestly — it never invents a transcript.
  *  OPENSKY_WHISPER_CMD / OPENSKY_WHISPER_ARGS  e.g. faster-whisper CLI,

@@ -5,13 +5,10 @@ floating pill on your screen, you talk (or type), it decides the plan and
 does the task — and it stops and asks before sending, deleting, or paying.
 Move the mouse, press Esc, or hit Stop and it lets go.
 
-Built for **Omarchy Linux first** (work / AI / building) and **Windows**
-(games / college / editing). MIT licensed, free, no $100/month, no Mac-only.
+Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
 > **Honest status:** this is the cross-platform Electron build (v0.4.1).
-> It is **not** OpenAI Skydive, and it is **not** Lokamanya's far-ahead
-> laptop build (`~/projects/opensky`: Quickshell Dynamic Island, silent
-> Deepgram/Groq STT, live vision, cua-driver MCP, swarm). This repo is the
+> It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
 > faked. The agent never claims success without tool proof.
@@ -163,7 +160,7 @@ matter what the model asks for.
 - `open https://example.com`
 - `list files` → approval → lists `workspace-data/`
 - `write notes.txt: hello opensky` → approval → jailed write, byte-count proof
-- `remember I use Omarchy for building, Windows for games`
+- `remember I prefer dark mode`
 - `teach me layer masks` → teaching overlay
 - `message Karan on whatsapp saying I am testing opensky` → messaging skill
   (drafts, stops before send); `send a message to Karan` → approval modal,
@@ -230,7 +227,7 @@ compositors return empty thumbnails; grant the portal permission if
 asked. Capture is the primary display only. Gestures are coordinate-
 based (vision can misclick; approval + takeover + max-steps bound the
 damage). This phase is unit-tested with mocked capture/backend/provider
-on Linux; it has **not yet been run on Lokamanya's Omarchy/Windows
+on Linux; it has **not yet been run on a real Linux/Windows
 laptop** — first run: `status`, `what is on my screen`, then a harmless
 `click` task and watch the diff proof in the summary/audit log.
 
