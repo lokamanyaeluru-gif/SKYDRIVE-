@@ -20,7 +20,9 @@ $('pill').addEventListener('click', ()=>toggle());
 $('pill').addEventListener('keydown',(e)=>{ if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();} });
 document.addEventListener('keydown',(e)=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();toggle(true);}
-  if(e.key==='/'&&document.activeElement!==$('input')){e.preventDefault();toggle(true);}
+  const typing=/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement&&document.activeElement.tagName||'');
+  if(e.key==='?'&&!typing){e.preventDefault();toggle(true);toggleShortcuts();}
+  if(e.key==='/'&&!typing){e.preventDefault();toggle(true);}
 });
 async function stopAll(reason){
   working=false; approvalQueue=[]; $('modal').hidden=true;
@@ -37,7 +39,7 @@ window.opensky.onTakeover((reason)=>{ if(working) stopAll(reason); });
 document.addEventListener('keydown', (e)=>{
   if(e.key==='Escape') return stopAll();
   if(e.key==='Enter' && document.activeElement===$('input')) return run();
-  if(working && document.activeElement!==$('input')) window.opensky.takeover('keyboard activity');
+  if(working && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement&&document.activeElement.tagName||'')) window.opensky.takeover('keyboard activity');
 });
 let lastMouse=0;
 document.addEventListener('mousemove', ()=>{
@@ -103,38 +105,60 @@ function stopVad(){
 }
 // Live screen stream: getDisplayMedia video -> canvas downscale ->
 // sampled frames to main (sampler skips unchanged/over-rate frames).
+// Frame width / JPEG quality / send interval come from main's ultra
+// config (768px q0.5, adaptive 4-12fps in ultra; 960px q0.6, 8fps
+// otherwise; explicit env wins) — never hardcoded here.
 async function startStreamUi(){
   try{
     const media = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30}, audio:false});
     streamTrack = media.getVideoTracks()[0];
     const video = document.createElement('video');
     video.srcObject = media; video.muted=true; await video.play();
-    await window.opensky.streamStart();
+    const started=await window.opensky.streamStart();
+    const st=(started && started.stats) || {};
+    let frameWidth=st.frame_width||960, jpegQuality=st.jpeg_quality||0.6;
+    let intervalMs=Math.round(1000/(st.current_fps||st.target_fps||8));
     streamOn=true; $('streamBtn').textContent='■ stream'; $('streamBtn').classList.add('on');
     $('streamDot').hidden=false;
-    log('● Live screen stream ON (vision only, in memory, auto-stops on takeover/Stop).');
+    log('● Live screen stream ON (vision only, in memory, auto-stops on takeover/Stop)'+
+      (st.ultra?' · ultra '+frameWidth+'px q'+jpegQuality+' adaptive '+
+        st.fps_min+'-'+st.fps_max+'fps':'')+'.');
     const canvas=document.createElement('canvas');
-    streamTimer=setInterval(async()=>{
-      if(!streamOn || video.videoWidth===0) return;
-      const maxW=960, scale=Math.min(1, maxW/video.videoWidth); // v0.5 smaller frames
-      canvas.width=Math.round(video.videoWidth*scale);
-      canvas.height=Math.round(video.videoHeight*scale);
-      canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
-      const r=await window.opensky.streamFrame({
-        dataUrl:canvas.toDataURL('image/jpeg',0.6),
-        width:canvas.width, height:canvas.height, capturedAt:Date.now(),
-        display:{bounds:{x:0,y:0,width:screen.width,height:screen.height},
-                 workArea:{x:0,y:0,width:screen.availWidth,height:screen.availHeight},
-                 scaleFactor:window.devicePixelRatio||1}});
-      if(r && r.stats) $('dash').textContent=
-        `stream: ${r.stats.measured_fps}/${r.stats.target_fps} fps · frame age ${r.stats.last_frame_age_ms}ms · latency ${r.stats.last_latency_ms}ms`;
-      refreshDash();
-    }, 125);
+    const tick=async()=>{
+      if(!streamOn) return;
+      if(video.videoWidth!==0){
+        const scale=Math.min(1, frameWidth/video.videoWidth);
+        canvas.width=Math.round(video.videoWidth*scale);
+        canvas.height=Math.round(video.videoHeight*scale);
+        canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+        const r=await window.opensky.streamFrame({
+          dataUrl:canvas.toDataURL('image/jpeg',jpegQuality),
+          width:canvas.width, height:canvas.height, capturedAt:Date.now(),
+          display:{bounds:{x:0,y:0,width:screen.width,height:screen.height},
+                   workArea:{x:0,y:0,width:screen.availWidth,height:screen.availHeight},
+                   scaleFactor:window.devicePixelRatio||1}});
+        if(r && r.stats){
+          // Follow main's adaptive fps / frame config as motion changes.
+          if(r.stats.frame_width) frameWidth=r.stats.frame_width;
+          if(r.stats.jpeg_quality) jpegQuality=r.stats.jpeg_quality;
+          const fps=r.stats.current_fps||r.stats.target_fps;
+          if(fps) intervalMs=Math.round(1000/fps);
+          $('dash').textContent=
+            `stream: ${r.stats.measured_fps}/${r.stats.target_fps} fps`+
+            (r.stats.adaptive_fps?' adaptive '+r.stats.fps_min+'-'+r.stats.fps_max:'')+
+            (r.stats.ultra?' · ultra on':' · ultra off')+
+            ` · frame age ${r.stats.last_frame_age_ms}ms · latency ${r.stats.last_latency_ms}ms`;
+        }
+        refreshDash();
+      }
+      if(streamOn) streamTimer=setTimeout(tick, intervalMs);
+    };
+    streamTimer=setTimeout(tick, intervalMs);
     streamTrack.onended=()=>stopStreamUi();
   }catch(e){ log('Stream could not start: '+e.message+' (portal/permission?). Screenshot vision still works.'); }
 }
 async function stopStreamUi(){
-  streamOn=false; if(streamTimer){ clearInterval(streamTimer); streamTimer=null; }
+  streamOn=false; if(streamTimer){ clearTimeout(streamTimer); streamTimer=null; }
   if(streamTrack){ try{streamTrack.stop();}catch(_){} streamTrack=null; }
   $('streamBtn').textContent='▶ stream'; $('streamBtn').classList.remove('on');
   $('streamDot').hidden=true; $('dash').textContent='stream: off · latency: —';
@@ -152,7 +176,8 @@ function nextApproval(){
   const item = approvalQueue.shift();
   if(!item){ $('modal').hidden=true; if(!working) setState('idle'); return; }
   setState('approval');
-  $('modalText').textContent = `${item.step.label||item.step.action}\n\nopensky stops and asks before send / delete / pay / commands / file access.`;
+  $('modalText').textContent = `${item.step.label||item.step.action}\n\nopensky stops and asks before send / delete / pay / close / commands / file access. Nothing has run yet.`;
+  showRiskyPreview(item);
   $('modal').hidden=false;
   $('allowBtn').onclick=async()=>{ $('modal').hidden=true; working=true; setState('working');
     const r=await window.opensky.approve(item.approvalId,true); working=false;
@@ -164,11 +189,13 @@ async function run(){
   const prompt=$('input').value.trim(); if(!prompt) return;
   if(!expanded) await toggle(true);
   $('input').value=''; log(prompt,true); working=true; setState('working');
+  lastTask=prompt; hideErrorCard();
   try{
     const {brain, results, summary}=await window.opensky.run(prompt, {sttStart});
     for(const r of results){
       if(r.needsApproval){ approvalQueue.push(r); log('⏸ '+(r.step.label||r.step.action)+' — needs your approval.'); }
-      else log((r.verified?'✓ ':'✗ ')+r.message);
+      else { log((r.verified?'✓ ':'✗ ')+r.message);
+        if(!r.ok && !r.verified) showErrorCard(r.message); }
     }
     if(summary) log(summary);
     try{ const g=await window.opensky.swarmGraph(prompt);
@@ -177,7 +204,9 @@ async function run(){
     }catch(_){}
     speak(summary||'');
     log(`(brain: ${brain})`);
-  }catch(e){ log('Error: '+e.message); }
+    recordLocalHistory(prompt, summary||'', brain);
+  }catch(e){ log('Error: '+e.message); showErrorCard(e.message);
+    recordLocalHistory(prompt, 'Error: '+e.message, ''); }
   working=false; setState('idle'); nextApproval();
 }
 let dashAt=0;
@@ -185,8 +214,12 @@ async function refreshDash(){
   const now=Date.now(); if(now-dashAt<2000) return; dashAt=now;
   try{ const s=await window.opensky.status();
     const sp=s.dashboard && s.dashboard.speed;
+    const u=s.dashboard && s.dashboard.ultra;
+    if(u) $('dash').textContent += ' · ultra '+(u.enabled?'on':'off');
     if(sp && sp.last_brain_ms!=null)
-      $('dash').textContent += ` · brain ${sp.last_brain_ms}ms · step ${sp.last_step_ms==null?'—':sp.last_step_ms+'ms'}`;
+      $('dash').textContent += ` · brain p50 ${sp.brain_p50_ms}ms p95 ${sp.brain_p95_ms}ms · step ${sp.last_step_ms==null?'—':sp.last_step_ms+'ms'}`;
+    else if(sp) $('dash').textContent += ' · brain p50/p95 unknown';
+    refreshPerf(s);
   }catch(_){}
 }
 log('Hey, I\'m opensky. Say the word — I\'ll do it, ask before sending/deleting/paying, and let go the moment you move the mouse or press Esc. Silent by default; tick "voice reply" if you want me to talk.');
@@ -332,3 +365,263 @@ function startWakeListener(){
 function stopWakeListener(){ if(wakeRecognizer){ try{wakeRecognizer.stop();}catch(_){} wakeRecognizer=null; } }
 window.opensky.onWake((r)=>{ log('Wake word: '+r.phrase+(r.command?' → '+r.command:'')); });
 refreshSettings();
+
+// --- v1.0.0 UI: first-run, error recovery, risky preview, history,
+// settings export/import, autostart, shortcuts, performance budget.
+// LIVE ONLY: every value below comes from real IPC/status detection.
+// Empty states are honest ("No sessions yet"); no invented metrics.
+let lastTask='', localHistory=[];
+function toggleShortcuts(force){
+  const el=$('shortcutsPanel');
+  el.hidden = force!==undefined ? !force : !el.hidden;
+}
+$('helpBtn').addEventListener('click', ()=>toggleShortcuts());
+$('shortcutsClose').addEventListener('click', ()=>toggleShortcuts(false));
+
+// Plain-language error card + Retry (re-runs the last real task).
+function localExplain(msg){
+  const m=String(msg||'');
+  if(/429|rate.?limit|quota/i.test(m)) return {title:'The brain is rate-limited',
+    hint:'Wait a bit, or add another provider key / install OpenCode. Retry re-runs your last task.'};
+  if(/portal|permission|denied|not allowed/i.test(m)) return {title:'Permission needed',
+    hint:'Grant the screen/mic permission prompt, then Retry. See setup (🚀) for the per-OS guide.'};
+  if(/brain not configured|no.*(api.?key|brain)|GEMINI_API_KEY/i.test(m))
+    return {title:'Brain not configured',
+      hint:'Add GEMINI_API_KEY to .env or install OpenCode CLI and /connect, then restart opensky.'};
+  if(/network|fetch|ECONN|timeout|timed out/i.test(m)) return {title:'Network problem',
+    hint:'Check your connection, then Retry.'};
+  if(/not found|no such|missing/i.test(m)) return {title:'Something it needs is missing',
+    hint:'Open setup (🚀) — the checklist shows the real missing dependency and its install hint.'};
+  return {title:'That did not work', hint:'Nothing was claimed done. Fix the cause above, then Retry.'};
+}
+async function showErrorCard(message){
+  let ex=localExplain(message);
+  try{ const r=await window.opensky.errorExplain(String(message||''));
+    if(r && (r.title||r.hint)) ex={title:r.title||ex.title, hint:r.hint||r.fix||ex.hint};
+  }catch(_){ /* local plain-language fallback */ }
+  $('errorTitle').textContent=ex.title;
+  $('errorText').textContent=String(message||'Unknown error');
+  $('errorHint').textContent='Fix: '+ex.hint;
+  $('errorRetry').disabled=!lastTask;
+  $('errorCard').hidden=false;
+}
+function hideErrorCard(){ $('errorCard').hidden=true; }
+$('errorDismiss').addEventListener('click', hideErrorCard);
+$('errorRetry').addEventListener('click', ()=>{
+  if(!lastTask) return; hideErrorCard(); $('input').value=lastTask; run();
+});
+
+// Risky action preview: ghost marker (main overlay) + confirm card,
+// shown BEFORE execution through the existing approval flow.
+function riskyKind(step){
+  const t=((step&&step.action)||'')+' '+((step&&step.label)||'');
+  if(/\b(send|post|reply|message)\b/i.test(t)) return 'send';
+  if(/\b(delete|trash|remove)\b/i.test(t)) return 'delete';
+  if(/\b(pay|buy|checkout|purchase)\b/i.test(t)) return 'pay';
+  if(/\b(close|quit|kill)\b/i.test(t)) return 'close';
+  return null;
+}
+async function showRiskyPreview(item){
+  const step=item.step||{}, kind=riskyKind(step);
+  const chip=$('modalRisk'), prev=$('modalPreview');
+  let preview=item.preview||null;
+  try{ const r=await window.opensky.previewRisky(step);
+    if(r && r.preview) preview=r.preview; else if(r && r.risky) preview=r;
+  }catch(_){ /* confirm card still shows from local classification */ }
+  const k=(preview&&preview.kind)||kind;
+  if(!k && !(preview&&preview.risky)){ chip.hidden=true; prev.hidden=true; return; }
+  chip.hidden=false; chip.textContent='⚠ risky: '+(k||'action');
+  prev.hidden=false;
+  prev.textContent='👻 Ghost preview: '+
+    ((preview&&(preview.detail||preview.title)) ||
+     ('opensky is about to '+(k||'act')+' — '+(step.label||step.action||'')+
+      '. The ghost marker shows where; nothing happens until you confirm.'));
+  $('allowBtn').textContent='Yes, '+(k||'do it');
+}
+
+// First-run panel: real dependency checklist, install-hint copy buttons,
+// per-OS portal/permission guide, readiness score, self-test.
+async function copyText(text, btn){
+  try{ await navigator.clipboard.writeText(text); }
+  catch(_){ const ta=document.createElement('textarea'); ta.value=text;
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(__){} ta.remove(); }
+  if(btn){ const old=btn.textContent; btn.textContent='copied ✓';
+    setTimeout(()=>{ btn.textContent=old; }, 1200); }
+}
+function normCheck(c){
+  return { label:c.label||c.title||c.name||c.id||'check',
+    ok: c.ok!==undefined?!!c.ok : c.done!==undefined?!!c.done
+        : /^(ok|pass|ready|found|installed)$/i.test(c.status||''),
+    warn:/warn/i.test(c.status||''),
+    detail:c.detail||c.message||'',
+    hint:c.hint||c.installHint||c.fix||'',
+    copy:c.copy||c.command||c.installCommand||'' };
+}
+async function refreshFirstrun(){
+  $('readinessScore').textContent='Readiness: checking real dependencies…';
+  try{
+    const r=await window.opensky.firstrunStatus();
+    const items=(r.checks||r.items||r.dependencies||[]).map(normCheck);
+    const score = typeof r.readiness==='number' ? Math.round(r.readiness)
+      : typeof r.score==='number' ? Math.round(r.score)
+      : items.length ? Math.round(100*items.filter(i=>i.ok).length/items.length) : 0;
+    $('readinessScore').textContent='Readiness: '+score+'% ('+
+      items.filter(i=>i.ok).length+'/'+items.length+' real checks passing)'+
+      (r.brainConfigured===false
+        ? ' — brain not configured — add GEMINI_API_KEY or install OpenCode' : '');
+    const list=$('firstrunList'); list.innerHTML='';
+    if(!items.length) list.textContent='No dependency checks reported yet.';
+    for(const i of items){
+      const row=document.createElement('div'); row.className='checkRow';
+      const head=document.createElement('span');
+      head.textContent=(i.ok?'✓ ':i.warn?'⚠ ':'✗ ')+i.label+
+        (i.detail?' — '+i.detail:'')+(!i.ok&&i.hint?' · '+i.hint:'');
+      row.appendChild(head);
+      const copy=i.copy||(!i.ok?i.hint:'');
+      if(copy){ const b=document.createElement('button');
+        b.className='copyHint'; b.textContent='copy install hint';
+        b.title=copy; b.addEventListener('click', ()=>copyText(copy,b));
+        row.appendChild(b); }
+      list.appendChild(row);
+    }
+    $('portalGuide').textContent=r.portalGuide||r.guide||'';
+  }catch(e){
+    $('readinessScore').textContent='Readiness: could not check ('+e.message+')';
+  }
+}
+$('firstrunBtn').addEventListener('click', ()=>{
+  $('firstrunPanel').hidden=!$('firstrunPanel').hidden;
+  if(!$('firstrunPanel').hidden) refreshFirstrun();
+});
+$('firstrunRefresh').addEventListener('click', refreshFirstrun);
+async function runSelfTestUi(){
+  $('firstrunPanel').hidden=false;
+  $('selfTestResult').textContent='Running self-test on this machine…';
+  try{ const r=await window.opensky.selfTest();
+    $('selfTestResult').textContent=r.message||
+      ('Self-test: '+(r.overall||(r.ok?'ok':'failed'))+
+       (r.counts?' ('+r.counts.ok+' ok, '+r.counts.warn+' warn, '+r.counts.fail+' fail)':''));
+    log($('selfTestResult').textContent);
+  }catch(e){ $('selfTestResult').textContent='Self-test could not run: '+e.message; }
+  refreshFirstrun();
+}
+$('selfTestBtn').addEventListener('click', runSelfTestUi);
+
+// Session history: real sessions via IPC when core history exists,
+// else this renderer's real run history. Search filters either source.
+function recordLocalHistory(prompt, summary, brain){
+  localHistory.unshift({prompt, summary, brain, at:new Date().toISOString()});
+  localHistory=localHistory.slice(0,200);
+  if(!$('historyPanel').hidden) refreshHistory();
+}
+function renderHistory(items, query){
+  const list=$('historyList'); list.innerHTML='';
+  const q=String(query||'').toLowerCase();
+  const shown=(items||[]).filter(i=>!q ||
+    ((i.prompt||i.title||'')+' '+(i.summary||i.result||'')).toLowerCase().includes(q));
+  if(!shown.length){
+    list.textContent=q ? 'No sessions match "'+query+'".' : 'No sessions yet';
+    return;
+  }
+  for(const i of shown.slice(0,50)){
+    const row=document.createElement('div'); row.className='historyRow';
+    const when=i.at||i.time||i.createdAt||'';
+    row.textContent=(when?when.slice(0,16).replace('T',' ')+' · ':'')+
+      (i.prompt||i.title||'(task)')+
+      ((i.summary||i.result)?' → '+String(i.summary||i.result).slice(0,120):'');
+    row.title='Click to put this task back in the input';
+    row.addEventListener('click', ()=>{ $('input').value=i.prompt||i.title||''; $('input').focus(); });
+    list.appendChild(row);
+  }
+}
+async function refreshHistory(){
+  const q=$('historySearch').value.trim();
+  try{ const r=await window.opensky.historyList(q);
+    const items=r.items||r.history||r.sessions||[];
+    if(items.length || !localHistory.length){ renderHistory(items,q); return; }
+  }catch(_){ /* fall through to local real history */ }
+  renderHistory(localHistory,q);
+}
+$('historyBtn').addEventListener('click', ()=>{
+  $('historyPanel').hidden=!$('historyPanel').hidden;
+  if(!$('historyPanel').hidden) refreshHistory();
+});
+$('historyRefresh').addEventListener('click', refreshHistory);
+$('historySearch').addEventListener('input', refreshHistory);
+
+// Settings export/import (real settings JSON; secrets never exported —
+// main strips key/token/secret fields) + autostart toggle.
+$('settingsExportBtn').addEventListener('click', async()=>{
+  try{ const r=await window.opensky.settingsExport();
+    const data=r.data||r.settings||r;
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='opensky-settings.json'; a.click(); URL.revokeObjectURL(a.href);
+    $('settingsIoResult').textContent='Settings exported (no secrets included).';
+  }catch(e){ $('settingsIoResult').textContent='Export failed: '+e.message; }
+});
+$('settingsImportBtn').addEventListener('click', ()=>$('settingsImportFile').click());
+$('settingsImportFile').addEventListener('change', async()=>{
+  const f=$('settingsImportFile').files[0]; if(!f) return;
+  try{ const payload=JSON.parse(await f.text());
+    const r=await window.opensky.settingsImport(payload);
+    $('settingsIoResult').textContent=r.message||'Settings imported.';
+    log($('settingsIoResult').textContent); refreshSettings();
+  }catch(e){ $('settingsIoResult').textContent='Import failed: '+e.message; }
+  $('settingsImportFile').value='';
+});
+async function refreshAutostart(){
+  try{ const r=await window.opensky.autostartGet();
+    $('autostartToggle').checked=!!(r.enabled!==undefined?r.enabled:r.on);
+    $('autostartToggle').title=r.message||'Start opensky at login';
+  }catch(_){ $('autostartToggle').title='Autostart state unavailable on this OS'; }
+}
+$('autostartToggle').addEventListener('change', async()=>{
+  const on=$('autostartToggle').checked;
+  try{ const r=await window.opensky.autostartSet(on);
+    $('autostartToggle').checked=!!(r.enabled!==undefined?r.enabled:on);
+    log(r.message||('Autostart '+(on?'on':'off')+'.'));
+  }catch(e){ $('autostartToggle').checked=!on; showErrorCard(e.message); }
+});
+
+// Performance budget line: real fps / brain ms / memory vs budget.
+async function refreshPerf(status){
+  try{
+    let b=null;
+    try{ b=await window.opensky.perfBudget(); }catch(_){}
+    if(b && b.line){ $('perfLine').textContent=b.line;
+      $('perfLine').className=b.ok===false?'warn':'ok'; return; }
+    const s=status||await window.opensky.status();
+    const d=s.dashboard||{}, stream=d.stream||{}, sp=d.speed||{}, u=d.ultra||{};
+    const mem=(d.performance&&d.performance.memory)||{};
+    const fps=stream.active?stream.measured_fps:null;
+    const brainMs=sp.last_brain_ms;
+    const rss=mem.rss_mb, cap=mem.cap_mb;
+    const warn=(fps!=null&&stream.target_fps&&fps<stream.target_fps*0.6)||
+               (brainMs!=null&&brainMs>8000)||(rss!=null&&cap&&rss>cap);
+    $('perfLine').textContent='budget '+(warn?'⚠ warn':'✓ ok')+
+      ' · ultra '+(u.enabled?'on':'off')+
+      ' · fps '+(fps==null?'stream off':fps+'/'+(stream.target_fps||'—')+
+        (stream.adaptive_fps?' adaptive '+stream.fps_min+'-'+stream.fps_max:''))+
+      ' · brain '+(brainMs==null?'p50/p95 unknown (no task yet)'
+        :'p50 '+sp.brain_p50_ms+'ms p95 '+sp.brain_p95_ms+'ms')+
+      ' · memory '+(rss==null?'—':rss+'MB'+(cap?' / '+cap+'MB cap':''));
+    $('perfLine').className=warn?'warn':'ok';
+  }catch(_){ $('perfLine').textContent='performance: real status unavailable'; }
+}
+setInterval(()=>{ if(expanded) refreshPerf(); }, 5000);
+
+// Tray menu actions land here (settings/shortcuts/self-test/stream/…).
+if(window.opensky.onUiAction) window.opensky.onUiAction(async(a)=>{
+  const action=typeof a==='string'?a:(a&&a.action);
+  await toggle(true);
+  if(action==='settings'){ $('settingsPanel').hidden=false; refreshSettings(); refreshAutostart(); }
+  else if(action==='shortcuts') toggleShortcuts(true);
+  else if(action==='self-test') runSelfTestUi();
+  else if(action==='firstrun'){ $('firstrunPanel').hidden=false; refreshFirstrun(); }
+  else if(action==='history'){ $('historyPanel').hidden=false; refreshHistory(); }
+  else if(action==='stream-toggle') streamOn?stopStreamUi():startStreamUi();
+  else if(action==='check-updates'){ const r=await window.opensky.updateCheck(); log(r.message); }
+});
+refreshAutostart(); refreshPerf();

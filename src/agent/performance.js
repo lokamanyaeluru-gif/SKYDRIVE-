@@ -3,6 +3,7 @@
 // Goal: the pill must never cook the laptop while idle. Watch/stream
 // loops consult the guard; caches evict when RSS passes the cap.
 const { performance } = require('perf_hooks');
+const ultra = require('./ultra');
 
 const bootAt = performance.now();
 const marks = new Map([['process_start', 0]]);
@@ -89,5 +90,77 @@ class TimingRing {
   }
 }
 
+// Performance budget dashboard data (v1.0): idle CPU / memory / stream
+// fps / brain latency vs budgets. Values are measured or injected only —
+// with no measurement the status is 'unknown' and value null, never an
+// invented number (live-only rule).
+function budgetStatus(opts){
+  opts = opts || {};
+  const env = opts.env || process.env;
+  const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+  const idleBudget = Math.min(1, num(env.OPENSKY_IDLE_CPU_BUDGET, 0.25));
+  const idleValue = opts.guard ? opts.guard.stats().cpu_fraction
+    : (typeof opts.idleCpuFraction === 'number' ? opts.idleCpuFraction : null);
+  const mem = opts.memory || memoryStats(env);
+  const targetFps = num(opts.targetFps || env.OPENSKY_STREAM_FPS,
+    ultra.resolveConfig(env).streamFps);
+  const measuredFps = opts.streamStats && typeof opts.streamStats.measured_fps === 'number'
+    ? opts.streamStats.measured_fps
+    : (typeof opts.fps === 'number' ? opts.fps : null);
+  const brainBudgetMs = num(env.OPENSKY_BRAIN_BUDGET_MS, 10000);
+  const brainP95 = opts.latency && opts.latency.brain_ms
+    ? opts.latency.brain_ms.p95
+    : (typeof opts.brainMs === 'number' ? opts.brainMs : null);
+  // Ultra latency budget: p50/p95 from real measured samples only
+  // (passed in, or the ultra tracker when the caller asks for it).
+  // No samples = unknown/null, never an invented number.
+  const ultraCfg = ultra.resolveConfig(env);
+  const ultraLat = opts.ultraLatency ||
+    (opts.ultra ? ultra.latencyStats() : null);
+  const brainLat = ultraLat && ultraLat.brain ? ultraLat.brain
+    : (opts.latency && opts.latency.brain_ms
+      ? {status:'measured', n:opts.latency.brain_ms.n,
+         p50Ms:opts.latency.brain_ms.p50 == null ? null : opts.latency.brain_ms.p50,
+         p95Ms:opts.latency.brain_ms.p95}
+      : {status:'unknown', n:0, p50Ms:null, p95Ms:null});
+  const targetFpsUltra = ultraCfg.streamFps;
+  const judge = (value, ok) => value == null ? 'unknown' : ok ? 'ok' : 'over';
+  const budgets = {
+    idleCpu: { value: idleValue, budget: idleBudget, unit: 'fraction-of-one-core',
+      status: judge(idleValue, idleValue != null && idleValue <= idleBudget) },
+    memory: { value: mem.rss_mb, budget: mem.cap_mb, unit: 'MB-rss',
+      headroom_mb: mem.headroom_mb,
+      status: mem.over_cap ? 'over' : 'ok' },
+    fps: { value: measuredFps, budget: targetFps, unit: 'fps',
+      status: judge(measuredFps, measuredFps != null && measuredFps >= targetFps * 0.8) },
+    brain: { value: brainP95, budget: brainBudgetMs, unit: 'ms-p95',
+      status: judge(brainP95, brainP95 != null && brainP95 <= brainBudgetMs) },
+    latency: { p50Ms: brainLat.p50Ms, p95Ms: brainLat.p95Ms,
+      n: brainLat.n || 0, budget: brainBudgetMs, unit: 'ms',
+      status: brainLat.status !== 'measured' ? 'unknown'
+        : judge(brainLat.p95Ms,
+            brainLat.p95Ms != null && brainLat.p95Ms <= brainBudgetMs) },
+  };
+  const statuses = Object.values(budgets).map(b => b.status);
+  const overall = statuses.includes('over') ? 'over'
+    : statuses.every(s => s === 'ok') ? 'ok' : 'unknown';
+  const over = Object.entries(budgets).filter(([, b]) => b.status === 'over')
+    .map(([k]) => k);
+  return { budgets, overall, startup: startupStats(),
+    ultra: { enabled: ultraCfg.enabled, source: ultraCfg.source,
+      livePreferred: ultraCfg.livePreferred,
+      frameWidth: ultraCfg.frameWidth, jpegQuality: ultraCfg.jpegQuality,
+      streamFps: targetFpsUltra, adaptiveFps: ultraCfg.adaptiveFps,
+      streamFpsMin: ultraCfg.streamFpsMin, streamFpsMax: ultraCfg.streamFpsMax,
+      batchMax: ultraCfg.batchMax, prefetch: ultraCfg.prefetch,
+      reflex: ultraCfg.reflex, warmup: ultraCfg.warmup,
+      latency: ultraLat || { brain: brainLat } },
+    summary: overall === 'over'
+      ? `Over budget: ${over.join(', ')}.`
+      : overall === 'ok' ? 'All measured budgets are within limits.'
+      : 'Some budgets have no measurement yet (shown as unknown, not guessed).' };
+}
+
 module.exports = { mark, startupStats, IdleCpuGuard, memoryStats,
-  registerEvictor, enforceMemoryCap, _evictors:evictors, TimingRing };
+  registerEvictor, enforceMemoryCap, _evictors:evictors, TimingRing,
+  budgetStatus };

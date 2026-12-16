@@ -17,13 +17,17 @@ function buildRegistry(){
       ? {status:'ok', detail:`node ${process.version} on ${process.platform}/${process.arch}`}
       : {status:'fail', detail:`node ${process.version} — opensky needs Node 18+`};
   });
-  reg.register('planner (mock, offline)', ()=>{
+  reg.register('planner (live-only routing)', (ctx)=>{
     const planner = require('./planner');
-    const steps = planner.mockPlan('list files and then read hello.txt');
-    const self = planner.mockPlan('selftest');
-    return steps.length === 2 && self[0].action === 'selftest'
-      ? {status:'ok', detail:'chained plan + selftest route parse'}
-      : {status:'fail', detail:'mock planner returned unexpected steps'};
+    const liveOnly = require('./live-only');
+    const local = planner.localPlan('selftest');
+    const general = planner.localPlan('write a poem about the moon');
+    const mode = liveOnly.mode(ctx.env);
+    const ok = local && local[0].action === 'selftest' && general === null;
+    return ok
+      ? {status:'ok', detail:'exact local commands route to real tools; general tasks need a live brain' +
+          (mode.mockAllowed ? ' (mock explicitly allowed by OPENSKY_ALLOW_MOCK=1)' : ' (mock disabled, live-only)')}
+      : {status:'fail', detail:'live-only routing misclassified commands'};
   });
   reg.register('safety gate', ()=>{
     const safety = require('./safety');
@@ -64,8 +68,8 @@ function buildRegistry(){
     const providers = require('./providers');
     const chain = providers.configuredProviders(ctx.env, ctx);
     return chain.length
-      ? {status:'ok', detail:'chain: ' + chain.join(' → ') + ' → mock'}
-      : {status:'warn', detail:'no brain key/OpenCode/local — mock planner only (set GEMINI_API_KEY or install OpenCode CLI)'};
+      ? {status:'ok', detail:'live chain: ' + chain.join(' → ')}
+      : {status:'warn', detail:'no live brain configured — setup error until GEMINI_API_KEY/OpenCode CLI/local model is set (run firstrun check)'};
   });
   reg.register('circuit breakers', ()=>{
     const open = breakerStatus().filter(b=>b.state === 'open');
@@ -107,10 +111,10 @@ function buildRegistry(){
       detail:`settings profile=${loaded.settings.profile}; memory dir ${fs.existsSync(memDir) ? 'present' : 'will be created on first remember'}`};
   });
   reg.register('performance budget', (ctx)=>{
-    const mem = performanceMod.memoryStats(ctx.env);
-    const up = performanceMod.startupStats();
-    return {status: mem.over_cap ? 'warn' : 'ok',
-      detail:`rss ${mem.rss_mb}MB / cap ${mem.cap_mb}MB; uptime ${Math.round(up.uptime_ms/1000)}s; startup marks ${JSON.stringify(up.marks)}`};
+    const budget = performanceMod.budgetStatus({env:ctx.env});
+    const mem = budget.budgets.memory;
+    return {status: budget.overall === 'over' ? 'warn' : 'ok',
+      detail:`rss ${mem.value}MB / cap ${mem.budget}MB; ${budget.summary}`};
   });
   reg.register('optional tools (ocr/browser/research)', (ctx)=>{
     const adapters = require('../adapters');

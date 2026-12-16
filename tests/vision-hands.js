@@ -87,7 +87,7 @@ function frame(fill,w=64,h=64){ const bitmap=Buffer.alloc(w*h*4,fill);
   assert.ok(seen[1][1].messages[0].content[1].image_url.url.startsWith('data:image/png'));
   assert.ok(providers._cooldownUntil.get('gemini')>5000);
   dec=await providers.decideVisionAction(frame(1),'x',[],{env:{}});
-  assert.strictEqual(dec.action,null); assert.ok(/mock has no vision/.test(dec.message));
+  assert.strictEqual(dec.action,null); assert.ok(/No vision brain configured/.test(dec.message));
   // loop: approval required, then click -> diff proof -> vision done
   safety.clearStop(); safety.setWorking(true);
   r=await runComputerUse({instruction:'click Export'},{root,observe:async()=>frame(1),settleMs:0});

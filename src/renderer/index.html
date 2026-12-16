@@ -15,6 +15,7 @@
     <button id="stopBtn" aria-label="Emergency stop" title="Emergency stop (Esc)">■ Stop</button>
   </header>
   <div id="dash" title="Stream fps · latency · provider/backend via status">stream: off · latency: —</div>
+  <div id="perfLine" title="Real performance budget from live status">performance: checking real status…</div>
   <div id="transcript" aria-live="polite" title="Live transcript"></div>
   <div id="row2">
     <label class="chipBtn">display <select id="displaySel" title="Capture/stream display"></select></label>
@@ -22,11 +23,41 @@
     <button id="liveBtn" class="chipBtn" title="Gemini Live full duplex (needs OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)">🎧 live</button>
     <button id="settingsBtn" class="chipBtn" title="Settings, profiles, wake word, updates">⚙ settings</button>
     <button id="undoBtn" class="chipBtn" title="Undo last action where possible">↩ undo</button>
+    <button id="firstrunBtn" class="chipBtn" title="First-run setup: real dependency checklist and readiness">🚀 setup</button>
+    <button id="historyBtn" class="chipBtn" title="Session history (real sessions only)">🕘 history</button>
+    <button id="helpBtn" class="chipBtn" title="Keyboard shortcuts (?)">? shortcuts</button>
   </div>
   <section id="onboarding" class="card" hidden><strong>First-run setup</strong><div id="onboardSteps"></div>
     <button id="onboardDone">Finish setup</button></section>
+  <section id="firstrunPanel" class="card" hidden><strong>First-run setup</strong>
+    <div id="readinessScore">Readiness: checking real dependencies…</div>
+    <div id="firstrunList"></div>
+    <div id="portalGuide"></div>
+    <div class="btnRow"><button id="selfTestBtn">Run self-test</button>
+    <button id="firstrunRefresh">Re-check</button></div>
+    <div id="selfTestResult" aria-live="polite"></div></section>
+  <section id="errorCard" class="card errorCard" hidden role="alert">
+    <strong id="errorTitle">Something went wrong</strong>
+    <div id="errorText"></div><div id="errorHint"></div>
+    <div class="btnRow"><button id="errorRetry">Retry</button>
+    <button id="errorDismiss">Dismiss</button></div></section>
+  <section id="historyPanel" class="card" hidden><strong>Session history</strong>
+    <input id="historySearch" type="search" placeholder="Search real sessions…" aria-label="Search session history">
+    <div id="historyList">No sessions yet</div>
+    <div class="btnRow"><button id="historyRefresh">Refresh</button></div></section>
+  <section id="shortcutsPanel" class="card" hidden><strong>Keyboard shortcuts</strong>
+    <div id="shortcutsList">
+      <div><kbd>Ctrl+Alt+Space</kbd> show / hide pill</div>
+      <div><kbd>Ctrl+K</kbd> or <kbd>/</kbd> open panel and focus input</div>
+      <div><kbd>?</kbd> this shortcuts help</div>
+      <div><kbd>Enter</kbd> run the typed task</div>
+      <div><kbd>Esc</kbd> / <kbd>Ctrl+Alt+Esc</kbd> emergency stop — let go</div>
+      <div>Hold 🎙 push-to-talk, release to send</div>
+      <div>Move the mouse while opensky works = you take over</div>
+    </div>
+    <div class="btnRow"><button id="shortcutsClose">Close</button></div></section>
   <section id="settingsPanel" class="card" hidden><strong>Settings</strong>
-    <label>provider <select id="setProvider"><option>auto</option><option>gemini</option><option>opencode</option><option>openrouter</option><option>openai-compatible</option><option>mock</option></select></label>
+    <label>provider <select id="setProvider"><option>auto</option><option>gemini</option><option>opencode</option><option>openrouter</option><option>openai-compatible</option></select></label>
     <label>model <input id="setModel" placeholder="provider default"></label>
     <label>stream fps <input id="setFps" type="number" min="1" max="30"></label>
     <label>profile <select id="setProfile"><option>strict</option><option>balanced</option><option>trusted</option></select></label>
@@ -37,6 +68,11 @@
     <div class="btnRow"><button id="settingsSave">Save settings</button>
     <button id="updateBtn">Check updates</button>
     <button id="diagBtn">Export diagnostics</button></div>
+    <label class="check"><input type="checkbox" id="autostartToggle"> start opensky at login (autostart)</label>
+    <div class="btnRow"><button id="settingsExportBtn">Export settings</button>
+    <button id="settingsImportBtn">Import settings</button>
+    <input id="settingsImportFile" type="file" accept="application/json,.json" hidden></div>
+    <div id="settingsIoResult" aria-live="polite"></div>
   </section>
   <div id="swarmGraph" class="card" hidden></div>
   <div id="log" aria-live="polite" role="log" aria-label="opensky results"></div>
@@ -48,10 +84,11 @@
     <span id="streamDot" hidden title="Screen is being streamed to opensky vision">● LIVE</span>
     <label id="ttsWrap" title="Silent by default"><input type="checkbox" id="tts"> voice reply</label>
   </div>
-  <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay always ask first</p>
+  <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay/close always ask first · press ? for shortcuts</p>
 </main>
 <div id="modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="modalText"><div id="card">
-  <h3>Approval needed</h3><p id="modalText"></p>
+  <h3>Approval needed</h3><span id="modalRisk" class="chip" hidden></span>
+  <p id="modalText"></p><div id="modalPreview" hidden></div>
   <div class="btnRow"><button id="denyBtn">No, don't</button><button id="allowBtn">Yes, do it</button></div>
 </div></div>
 <script src="app.js"></script></body></html>

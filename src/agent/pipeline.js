@@ -4,7 +4,11 @@
 // to it. Steps still execute strictly in order (one cursor, one screen);
 // only planning overlaps. interrupt() (or opts.isAborted) stops new
 // steps and new planning; a step already executing is allowed to settle
-// because a half-finished click cannot be un-clicked.
+// because a half-finished click cannot be un-clicked. The in-flight
+// plan-next is the predictive prefetch: cancelPrefetch()/interrupt()
+// discards it when it lands — prefetched steps are never executed
+// after takeover, and each still runs through execute() (approval
+// rules live there) in order.
 
 function clampLookahead(n){
   n = Math.floor(Number(n));
@@ -82,7 +86,10 @@ class StreamingPipeline {
     this.running = false;
     this.interrupted = false;
     this._stats = { planned:0, executed:0, overlappedMs:0,
-      planCalls:0, failed:0 };
+      planCalls:0, failed:0,
+      prefetchStarted:0, prefetchCancelled:0, prefetchDiscarded:0 };
+    this._prefetchInFlight = false;
+    this._prefetchCancelReason = null;
     this._planIntervals = [];
     this._execIntervals = [];
   }
@@ -97,7 +104,20 @@ class StreamingPipeline {
   // and a plan already in flight is discarded when it lands.
   interrupt(){
     this.interrupted = true;
+    this.cancelPrefetch('interrupt');
     this.emit('interrupt', {});
+  }
+  // Cancel the predictive next-batch prefetch (takeover/divergence).
+  // The promise itself cannot be un-started; its result is discarded
+  // on landing and counted, never queued or executed.
+  cancelPrefetch(reason){
+    if(this._prefetchInFlight){
+      this._stats.prefetchCancelled++;
+      this._prefetchCancelReason = reason || 'cancelled';
+      this.emit('prefetch-cancelled', {reason:this._prefetchCancelReason});
+      return true;
+    }
+    return false;
   }
   emit(type, extra){
     if(!this.onEvent) return;
@@ -142,6 +162,8 @@ class StreamingPipeline {
       if(accepted >= this.maxSteps){ planExhausted = true; return; }
       const startedAt = Date.now();
       this._stats.planCalls++;
+      this._stats.prefetchStarted++;
+      this._prefetchInFlight = true;
       this.emit('plan-start', { batchIndex });
       const ctx = { results:[...results], executed:this._stats.executed,
         queued:this.queue.length, batchIndex };
@@ -150,13 +172,16 @@ class StreamingPipeline {
         .then((out)=>{
           this._planIntervals.push({ start:startedAt, end:Date.now() });
           planPromise = null;
-          if(closed) return;
+          this._prefetchInFlight = false;
+          if(closed){ this._stats.prefetchDiscarded++; return; }
           const steps = Array.isArray(out) ? out
             : (out && Array.isArray(out.steps) ? out.steps : []);
           const done = !out || steps.length === 0 || !!(out && out.done);
           if(done) planExhausted = true;
           if(this.stopped()){
-            this.emit('plan-discarded', { batchIndex, steps:steps.length });
+            this._stats.prefetchDiscarded++;
+            this.emit('plan-discarded', { batchIndex, steps:steps.length,
+              reason:this._prefetchCancelReason || 'stopped' });
             return;
           }
           const room = Math.max(0, this.maxSteps - accepted);
@@ -170,6 +195,7 @@ class StreamingPipeline {
         }, (err)=>{
           this._planIntervals.push({ start:startedAt, end:Date.now() });
           planPromise = null;
+          this._prefetchInFlight = false;
           planExhausted = true;
           if(closed) return;
           if(!error) error = `Planner failed: ${String((err && err.message) || err)}`;
@@ -205,6 +231,7 @@ class StreamingPipeline {
         this._stats.executed++;
         results.push(result);
         if(failed){
+          this.cancelPrefetch('step-failed');
           this._stats.failed++;
           this.emit('step-failed', { step, index, result });
           if(!error)

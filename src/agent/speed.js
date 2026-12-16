@@ -2,6 +2,7 @@
 // Speed primitives (v0.5): plan cache, frame dedupe, adaptive settle,
 // provider racing, latency stats. Pure + injectable for tests/bench.
 const crypto = require('crypto');
+const ultra = require('./ultra');
 
 function normalizePrompt(p){
   return String(p||'').toLowerCase().replace(/\s+/g,' ').replace(/[.!?]+$/,'').trim();
@@ -118,34 +119,39 @@ async function raceProviders(entries, opts){
 class LatencyStats {
   constructor(max){ this.max = max || 50; this.brain=[]; this.step=[]; }
   record(kind, ms){
-    if(!Number.isFinite(ms)) return;
+    if(!Number.isFinite(ms) || ms < 0) return;
     const arr = kind==='step' ? this.step : this.brain;
     arr.push(Math.round(ms)); if(arr.length > this.max) arr.shift();
+    // Feed the ultra latency-budget tracker (p50/p95, measured only).
+    ultra.recordLatency(kind==='step' ? 'step' : 'brain', ms);
   }
   summary(arr){
     if(!arr.length) return null;
     const s=[...arr].sort((a,b)=>a-b);
+    const pct=(p)=>s[Math.min(s.length-1, Math.max(0, Math.ceil(p/100*s.length)-1))];
     return {last:arr[arr.length-1], avg:Math.round(arr.reduce((a,b)=>a+b,0)/arr.length),
-      p95:s[Math.min(s.length-1, Math.floor(s.length*0.95))], n:arr.length};
+      p50:pct(50), p95:pct(95), n:arr.length};
   }
-  stats(){ return {brain_ms:this.summary(this.brain), step_ms:this.summary(this.step),
+  stats(){ const brain=this.summary(this.brain), step=this.summary(this.step);
+    return {brain_ms:brain, step_ms:step,
+    brain_p50_ms:brain?brain.p50:null, brain_p95_ms:brain?brain.p95:null,
+    step_p50_ms:step?step.p50:null, step_p95_ms:step?step.p95:null,
+    latency_status:brain?'measured':'unknown',
     last_brain_ms:this.brain.length?this.brain[this.brain.length-1]:null,
     last_step_ms:this.step.length?this.step[this.step.length-1]:null}; }
-  clear(){ this.brain=[]; this.step=[]; }
+  clear(){ this.brain=[]; this.step=[]; ultra.latency.clear(); }
 }
 const latencyStats = new LatencyStats();
 
+// Frame defaults come from the ultra config resolver: explicit env
+// (OPENSKY_CAPTURE_WIDTH / OPENSKY_JPEG_QUALITY / stream variants)
+// wins, then ultra defaults (768px, q0.5) when ultra is on, then the
+// normal defaults (960px, q0.6).
 function jpegQuality(env, fallback){
-  env = env || process.env;
-  let q = Number(env.OPENSKY_JPEG_QUALITY ?? env.OPENSKY_STREAM_JPEG_QUALITY ?? (fallback == null ? 0.6 : fallback));
-  if(!Number.isFinite(q) || q <= 0) q = 0.6;
-  if(q > 1) q = q/100; // accept 60 or 0.6
-  return Math.max(0.3, Math.min(0.95, q));
+  return ultra.jpegQuality(env || process.env, fallback);
 }
 function captureWidth(env){
-  env = env || process.env;
-  const n = Number(env.OPENSKY_CAPTURE_WIDTH || env.OPENSKY_STREAM_WIDTH || 960);
-  return Math.max(320, Math.min(3840, Number.isFinite(n) && n>0 ? n : 960));
+  return ultra.frameWidth(env || process.env);
 }
 module.exports = { PlanCache, FrameDeduper, adaptiveSettle, raceProviders,
   LatencyStats, latencyStats, normalizePrompt, jpegQuality, captureWidth, sleep };

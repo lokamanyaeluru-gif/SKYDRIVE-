@@ -6,15 +6,16 @@
 // downscaled to a max width. Latest frame + fps/latency metrics are kept
 // in memory only. Vision loop consumes latest streamed frame when fresh,
 // otherwise falls back to screenshot capture (computer-use.js).
+// Ultra mode: adaptive 12fps ceiling decaying to 4fps on a static
+// screen (motion-based), 768px frames at JPEG q0.5 — explicit env
+// (OPENSKY_STREAM_FPS / OPENSKY_CAPTURE_WIDTH / OPENSKY_JPEG_QUALITY)
+// always wins over ultra defaults.
 const vision = require('./vision');
+const ultra = require('./ultra');
 const { jpegQuality, captureWidth } = require('./speed');
 
-function targetFps(env){
-  env = env || process.env;
-  const n = Number(env.OPENSKY_STREAM_FPS || 8);
-  return Math.max(1, Math.min(30, Number.isFinite(n) && n > 0 ? n : 8));
-}
-function maxWidth(env){ return captureWidth(env); } // default 960 (v0.5, was 1280)
+function targetFps(env){ return ultra.streamFps(env || process.env); }
+function maxWidth(env){ return captureWidth(env); } // 960 normal, 768 ultra
 function motionThreshold(env){
   env = env || process.env;
   const n = Number(env.OPENSKY_MOTION_THRESHOLD ?? 0.002);
@@ -32,12 +33,38 @@ function downscaleDims(width, height, maxW){
 class FrameSampler {
   constructor(opts){
     opts = opts || {};
-    this.fps = opts.fps || targetFps(opts.env);
-    this.minIntervalMs = 1000 / this.fps;
-    this.motionThreshold = opts.motionThreshold == null ? motionThreshold(opts.env) : opts.motionThreshold;
+    this.env = opts.env || process.env;
+    this.config = opts.config || ultra.resolveConfig(this.env);
+    // An explicit fps option pins a fixed rate (tests / callers);
+    // otherwise ultra adaptive fps (motion-based 4-12) drives it.
+    this.adaptive = opts.fps ? null
+      : (this.config.adaptiveFps ? new ultra.AdaptiveFps(this.config) : null);
+    this.fps = opts.fps || targetFps(this.env);
+    this.currentFps = this.fps;
+    this.minIntervalMs = 1000 / this.currentFps;
+    this.motionThreshold = opts.motionThreshold == null ? motionThreshold(this.env) : opts.motionThreshold;
     this.lastSampleAt = 0;
     this.lastFrame = null;
     this.sampled = 0; this.skippedRate = 0; this.skippedUnchanged = 0; this.skippedDuplicate = 0; this.lastHash = null;
+  }
+  // Re-resolve config after .env/settings load (main constructs the
+  // cache before initDataRoot). Explicit env still wins.
+  refreshConfig(env){
+    if(env) this.env = env;
+    this.config = ultra.resolveConfig(this.env);
+    this.adaptive = this.config.adaptiveFps
+      ? new ultra.AdaptiveFps(this.config) : null;
+    this.fps = this.config.streamFps;
+    this.currentFps = this.fps;
+    this.minIntervalMs = 1000 / this.currentFps;
+    this.motionThreshold = motionThreshold(this.env);
+    return this.config;
+  }
+  noteMotion(motion){
+    if(!this.adaptive) return this.currentFps;
+    this.currentFps = this.adaptive.update(motion);
+    this.minIntervalMs = 1000 / this.currentFps;
+    return this.currentFps;
   }
   // Returns {accept, reason, diff}. now injectable for tests.
   offer(frame, now){
@@ -48,12 +75,14 @@ class FrameSampler {
     // Exact dedupe first (cheap hash): identical frame never goes to a brain.
     const hash = frame ? (frame.hash || vision.hashFrame(frame)) : null;
     if(hash && hash === this.lastHash){
-      this.skippedDuplicate++; return {accept:false, reason:'duplicate-frame', hash};
+      this.skippedDuplicate++; this.noteMotion(0);
+      return {accept:false, reason:'duplicate-frame', hash};
     }
     let diff = null;
     if(this.lastFrame && frame){
       diff = vision.diffFrames(this.lastFrame, frame);
       const ratio = diff.diff_ratio == null ? 1 : diff.diff_ratio;
+      this.noteMotion(ratio);
       if(!diff.screen_changed || ratio < this.motionThreshold){
         this.skippedUnchanged++;
         return {accept:false, reason:'unchanged', diff};
@@ -62,7 +91,10 @@ class FrameSampler {
     this.lastSampleAt = now; this.lastFrame = frame; this.lastHash = hash; this.sampled++;
     return {accept:true, reason:'sampled', diff};
   }
-  stats(){ return {fps:this.fps, sampled:this.sampled,
+  stats(){ return {fps:this.fps, current_fps:this.currentFps,
+    adaptive:!!this.adaptive,
+    fps_min:this.config.streamFpsMin, fps_max:this.config.streamFpsMax,
+    sampled:this.sampled,
     skipped_rate:this.skippedRate, skipped_unchanged:this.skippedUnchanged,
       skipped_duplicate:this.skippedDuplicate, motion_threshold:this.motionThreshold}; }
 }
@@ -79,7 +111,12 @@ class ScreenStreamCache {
     this.acceptTimes = []; // rolling window for measured fps
     this.lastLatencyMs = null;
   }
-  start(now){ this.active = true; this.startedAt = now == null ? Date.now() : now; return this.stats(now); }
+  refreshConfig(env){
+    if(env) this.env = env;
+    if(this.sampler.refreshConfig) this.sampler.refreshConfig(this.env);
+    return this.stats();
+  }
+  start(now){ this.refreshConfig(); this.active = true; this.startedAt = now == null ? Date.now() : now; return this.stats(now); }
   stop(now){
     this.active = false; this.stoppedAt = now == null ? Date.now() : now;
     this.latestFrame = null; this.acceptTimes = [];
@@ -131,7 +168,13 @@ class ScreenStreamCache {
   stats(now){
     now = now == null ? Date.now() : now;
     const f = this.latestFrame;
+    const cfg = ultra.resolveConfig(this.env);
     return {active:this.active, target_fps:this.sampler.fps,
+      current_fps:this.sampler.currentFps == null ? this.sampler.fps : this.sampler.currentFps,
+      adaptive_fps:!!this.sampler.adaptive,
+      fps_min:cfg.streamFpsMin, fps_max:cfg.streamFpsMax,
+      frame_width:cfg.frameWidth, jpeg_quality:cfg.jpegQuality,
+      ultra:cfg.enabled,
       measured_fps:this.measuredFps(now),
       frames_ingested:this.framesIngested, frames_accepted:this.framesAccepted,
       sampler:this.sampler.stats(),

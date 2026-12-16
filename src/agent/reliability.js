@@ -97,7 +97,9 @@ function withTimeout(promise, ms, label){
   const timeout = new Promise((_, reject)=>{
     timer = setTimeout(()=>reject(Object.assign(
       new Error(`${label||'operation'} timed out after ${limit}ms`), {status:408, timeout:true})), limit);
-    if(timer.unref) timer.unref();
+    // No unref: a pending timeout must keep the process alive until it
+    // fires or the race settles (finally clears it) — otherwise Node can
+    // exit 0 silently with the operation still pending.
   });
   return Promise.race([Promise.resolve(promise), timeout])
     .finally(()=>clearTimeout(timer));

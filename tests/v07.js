@@ -45,7 +45,7 @@ const settings=require('../src/agent/settings'); const safety=require('../src/ag
   assert.ok(/turned off/.test(r.message));
   // package / UI wiring
   const pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
-  assert.strictEqual(pkg.version,'0.9.0');
+  assert.strictEqual(pkg.version,'1.0.0');
   assert.ok(pkg.dependencies['electron-updater']);
   assert.strictEqual(pkg.build.publish[0].provider,'github');
   const main=fs.readFileSync(path.join(__dirname,'..','src/main.js'),'utf8');

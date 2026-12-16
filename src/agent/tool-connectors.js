@@ -4,18 +4,17 @@
 const fs=require('fs'); const path=require('path'); const {execFile}=require('child_process');
 const adapters=require('../adapters'); const opencode=require('./opencode');
 // --- MCP templates for calendar/email/files ---
+// Live-only: no sample/fake payloads. Unconfigured connectors report the
+// real env var to set and the tool that would be called with YOUR args.
 const TEMPLATES={
- calendar:{env:'OPENSKY_CALENDAR_MCP',tools:{list:'list_events',create:'create_event',search:'search_events'},
-   sample:{title:'Focus block',start:'2026-01-01T10:00:00',end:'2026-01-01T11:00:00'}},
- email:{env:'OPENSKY_EMAIL_MCP',tools:{list:'list_messages',search:'search_messages',draft:'create_draft',send:'send_message'},
-   sample:{to:'name@example.com',subject:'Hello',body:'Draft only until approved.'}},
- files:{env:'OPENSKY_FILES_MCP',tools:{list:'list_directory',read:'read_file',search:'search_files'},
-   sample:{path:'.'}}};
+ calendar:{env:'OPENSKY_CALENDAR_MCP',tools:{list:'list_events',create:'create_event',search:'search_events'}},
+ email:{env:'OPENSKY_EMAIL_MCP',tools:{list:'list_messages',search:'search_messages',draft:'create_draft',send:'send_message'}},
+ files:{env:'OPENSKY_FILES_MCP',tools:{list:'list_directory',read:'read_file',search:'search_files'}}};
 function templateConfig(kind,env){
   env=env||process.env; const t=TEMPLATES[kind]; if(!t) return null;
   const spec=env[t.env]||'';
   const [server,tool]=spec.includes(':')?spec.split(/:(.+)/).filter(Boolean):[spec||null,null];
-  return {kind,server:server||null,tool:tool||null,tools:t.tools,sample:t.sample,
+  return {kind,server:server||null,tool:tool||null,tools:t.tools,
     configured:!!server,envVar:t.env};
 }
 async function runTemplate(kind,op,args,ctx){
@@ -24,8 +23,8 @@ async function runTemplate(kind,op,args,ctx){
   const tool=cfg.tool||cfg.tools[op]||op;
   if(kind==='email'&&op==='send'&&ctx.approved!==true)
     return {ok:false,needsApproval:true,message:'Email send needs explicit approval. Draft instead. Nothing sent.'};
-  if(!cfg.configured) return {ok:false,configured:false,template:{kind,op,tool,sample:cfg.sample},
-    message:`${kind} connector not connected. Set ${cfg.envVar}="server:tool" (server in OPENSKY_MCP_SERVERS). Template ready: ${tool} ${JSON.stringify(args||cfg.sample)}`};
+  if(!cfg.configured) return {ok:false,configured:false,template:{kind,op,tool},
+    message:`${kind} connector not connected. Set ${cfg.envVar}="server:tool" (server in OPENSKY_MCP_SERVERS). Nothing was done.`};
   const call=ctx.mcpCallTool||((s,t,a)=>adapters.mcp.callMcpTool(s,t,a));
   const r=await call(cfg.server,tool,args||{});
   return r&&r.ok?{...r,proof:r.proof||`mcp:${cfg.server}.${tool}`,

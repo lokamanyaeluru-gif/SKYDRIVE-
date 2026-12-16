@@ -93,7 +93,14 @@ const {loadEnv}=require('../src/agent/config');
   assert.strictEqual(process.env.OPENSKY_TEST_A,'1');
   assert.strictEqual(process.env.OPENSKY_TEST_B,'shell');
   delete process.env.OPENSKY_TEST_A; delete process.env.OPENSKY_TEST_B;
-  const planned=await planner.plan('open https://example.com');
+  // Live-only default: no brain -> setup error, never mock. Mock is
+  // dev/test only behind explicit OPENSKY_ALLOW_MOCK=1.
+  const noBrain=await planner.plan('open https://example.com',
+    {env:{OPENSKY_OPENCODE:'off'}});
+  assert.strictEqual(noBrain.brain,null);
+  assert.strictEqual(noBrain.steps[0].action,'setup_error');
+  const planned=await planner.plan('open https://example.com',
+    {env:{OPENSKY_OPENCODE:'off',OPENSKY_ALLOW_MOCK:'1'}});
   assert.ok(['mock'].includes(planned.brain)||planned.brain.startsWith('mock'));
   console.log('smoke tests passed');
 })().catch(e=>{console.error(e);process.exit(1);});

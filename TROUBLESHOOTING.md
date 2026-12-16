@@ -1,9 +1,14 @@
 # Troubleshooting
 
-First step for almost everything: run `selftest` in the pill (or
-`npm run selftest` in a terminal). It reports every subsystem
+First step for almost everything (v1.0.0): open **🚀 setup** in the
+pill — real dependency checklist, readiness score, per-OS
+portal/permission guide — and click **Run self-test** (or type
+`selftest`, or `npm run selftest`). It reports every subsystem
 ok/warn/fail with the fix in the same line, makes no network calls, and
 captures no screen. Then `status` for brain/latency/backend detail.
+opensky is live-only (`OPENSKY_LIVE_ONLY=1` default): if it shows an
+empty state or an error card, that is the real state — fix the cause
+in the hint and press **Retry**.
 
 ## Pill doesn't appear / is tiled / hidden
 
@@ -15,17 +20,20 @@ captures no screen. Then `status` for brain/latency/backend detail.
 - Ctrl+Alt+Space taken by another app: a warning is logged; use the
   tray/pill click, or free the shortcut in your OS settings.
 
-## "brain=mock" — it only does simple commands
+## "Brain not configured"
 
-No brain is configured. Set `GEMINI_API_KEY` in `.env` (fastest), or
-install OpenCode CLI and `/connect` for free models, or run Ollama with
-`OPENSKY_LOCAL=1`. Restart after editing `.env`, then `status`.
+Live-only mode (`OPENSKY_LIVE_ONLY=1`, the default) needs a real brain:
+set `GEMINI_API_KEY` in `.env` (fastest), or install OpenCode CLI and
+`/connect` for free models, or run Ollama with `OPENSKY_LOCAL=1`.
+Restart after editing `.env`, then check 🚀 setup / `status`. The mock
+planner is dev/test only (`OPENSKY_ALLOW_MOCK=1`) and is never a
+substitute brain in normal use.
 
 ## Gemini errors: 429 / 503 / no text
 
 Rate limit or overload. opensky retries transient 5xx once, cools the
 provider down, opens a circuit breaker after repeated failures, and
-fails over (OpenCode/OpenRouter/local/mock). Check quota in Google AI
+fails over between configured providers (OpenCode/OpenRouter/local), else an honest error card. Check quota in Google AI
 Studio, confirm the model name (`OPENSKY_GEMINI_FAST_MODEL`, default
 `gemini-2.5-flash`), and that the key has no spaces/quotes in `.env`.
 
@@ -109,6 +117,22 @@ shows RSS/cap/startup marks.
 
 Use `npm.cmd` instead of `npm` in PowerShell. No policy change needed.
 Voice check: `powershell -ExecutionPolicy Bypass -File .\scripts\check-voice.ps1`.
+
+## History says "No sessions yet" / budget line shows ⚠ warn
+
+Both are real state, not placeholders: history (🕘) lists only sessions
+you actually ran, and the performance budget line shows measured
+stream fps / last brain ms / memory vs cap. ⚠ warn means fps is well
+under target, the last brain call was slow (>8s), or memory is over
+`OPENSKY_MEMORY_CAP_MB` — see Slow steps / High CPU below.
+
+## Autostart / settings import didn't take
+
+Autostart (⚙ settings) writes a login item (Windows/macOS) or
+`~/.config/autostart/opensky.desktop` (Linux); if your desktop ignores
+XDG autostart, check its startup-apps settings. Settings import
+ignores any secret-looking fields in the file by design — keys stay in
+`.env`. A failed import changes nothing and says why.
 
 ## Still stuck
 

@@ -170,7 +170,7 @@ const vision = require('../src/agent/vision');
   // --- docs + version + package scripts
   {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
-    assert.strictEqual(pkg.version, '0.9.0');
+    assert.strictEqual(pkg.version, '1.0.0');
     assert.ok(pkg.scripts.test.includes('v09'));
     assert.ok(pkg.scripts.selftest, 'npm run selftest exists');
     for(const doc of ['QUICKSTART.md','TROUBLESHOOTING.md','CONTRIBUTING.md','CHANGELOG.md']){
@@ -181,7 +181,7 @@ const vision = require('../src/agent/vision');
     assert.ok(/v0\.9/.test(readme) && /selftest/.test(readme));
     assert.ok(/prompt injection/i.test(readme));
     assert.ok(!/games \/ college|work \/ AI \/ building/.test(readme), 'no personal details');
-    // Beautiful pill redesign: structure + glass/spring/glow/waveform CSS,
+    // Minimal pill (v1.0): matte, one dot/accent, no gradient/glow/blur,
     // ARIA + keyboard kept, preview page present.
     const html = fs.readFileSync(path.join(__dirname,'..','src/renderer/index.html'),'utf8');
     for(const s of ['id="orb"','id="wave"','id="pillMic"','id="pillState"','id="brandOrb"',
@@ -189,10 +189,11 @@ const vision = require('../src/agent/vision');
                     'aria-label="Hold to talk"','data-state="idle"'])
       assert.ok(html.includes(s), 'pill html missing '+s);
     const css = fs.readFileSync(path.join(__dirname,'..','src/renderer/styles.css'),'utf8');
-    for(const s of ['backdrop-filter:blur','--spring:cubic-bezier(.34,1.56',
-                    'prefers-color-scheme:light','waveDance','conic-gradient',
+    for(const s of ['#111113','prefers-color-scheme:light',
                     'prefers-reduced-motion',':focus-visible','border-radius:999px'])
       assert.ok(css.includes(s), 'pill css missing '+s);
+    for(const s of ['backdrop-filter','conic-gradient','linear-gradient','glow'])
+      assert.ok(!css.includes(s), 'minimal pill must not contain '+s);
     const appJs = fs.readFileSync(path.join(__dirname,'..','src/renderer/app.js'),'utf8');
     assert.ok(appJs.includes('document.body.dataset.state'));
     assert.ok(appJs.includes("e.key==='Enter'") && appJs.includes('ctrlKey'));

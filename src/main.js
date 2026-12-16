@@ -28,16 +28,38 @@ const { WakeWordDetector } = require('./agent/wakeword');
 const { StreamingPipeline } = require('./agent/pipeline');
 const swarm = require('./agent/swarm');
 const performanceMod = require('./agent/performance');
+const ultra = require('./agent/ultra');
 performanceMod.mark('main_loaded');
 const idleGuard = new performanceMod.IdleCpuGuard({budget:Number(process.env.OPENSKY_IDLE_CPU_BUDGET||0.25)});
 performanceMod.registerEvictor('plan-cache', ()=>providers._planCache.clear());
 performanceMod.registerEvictor('screen-cache', ()=>screenCache.clear());
 let appSettings = settingsMod.DEFAULT_SETTINGS;
 let sessionStore = null, restoredSession = null, wakeDetector = null, activePipeline = null;
-function applySettings(s){ appSettings = settingsMod.validateSettings(s);
+// Stream fps precedence: explicit OPENSKY_STREAM_FPS env > fps the user
+// actually set in the pill/saved settings > ultra adaptive default
+// (12fps ceiling, 4-12 motion-based) > normal 8fps. The settings
+// DEFAULT (8) must not silently override ultra.
+let streamFpsUserSet = false, envStreamFpsExplicit = false;
+function applySettings(s, opts){ appSettings = settingsMod.validateSettings(s);
+  opts = opts || {};
   if(appSettings.provider && appSettings.provider!=='auto') process.env.OPENSKY_PROVIDER = appSettings.provider;
   if(appSettings.model) process.env.OPENSKY_MODEL = appSettings.model;
-  process.env.OPENSKY_STREAM_FPS = String(appSettings.streamFps);
+  if(opts.patch && 'streamFps' in opts.patch){
+    streamFpsUserSet = true; envStreamFpsExplicit = false;
+  }
+  if(opts.fromLoad &&
+     appSettings.streamFps !== settingsMod.DEFAULT_SETTINGS.streamFps)
+    streamFpsUserSet = true;
+  if(envStreamFpsExplicit){
+    // Explicit env wins; loadSettings already merged it for display.
+  } else if(streamFpsUserSet){
+    process.env.OPENSKY_STREAM_FPS = String(appSettings.streamFps);
+  } else {
+    delete process.env.OPENSKY_STREAM_FPS;
+    appSettings = {...appSettings,
+      streamFps: ultra.resolveConfig(process.env).streamFps};
+  }
+  streamCache.refreshConfig(process.env);
   wakeDetector = new WakeWordDetector({phrase:appSettings.wakePhrase, enabled:appSettings.wakeWord,
     sidecarCmd:process.env.OPENSKY_WAKEWORD_CMD||''});
   return appSettings; }
@@ -63,7 +85,9 @@ function initDataRoot(){
     try{ fs.mkdirSync(path.join(ROOT,d), {recursive:true}); }catch(_){}
   loadEnv(ROOT);            // user .env wins
   if(ROOT !== APP_ROOT) loadEnv(APP_ROOT);
-  applySettings(settingsMod.loadSettings(ROOT).settings);
+  envStreamFpsExplicit = !!(process.env.OPENSKY_STREAM_FPS &&
+    String(process.env.OPENSKY_STREAM_FPS).trim() !== '');
+  applySettings(settingsMod.loadSettings(ROOT).settings, {fromLoad:true});
   sessionStore = new SessionStore(ROOT);
   restoredSession = sessionStore.load();
   if(restoredSession && restoredSession.crashed)
@@ -102,8 +126,19 @@ function createTray(){
       .resize({width:16, height:16});
     tray = new Tray(icon);
     tray.setToolTip('opensky — Ctrl+Alt+Space');
+    const uiAction=(action)=>{ if(!win) createWindow();
+      if(win){ win.show(); win.focus();
+        win.webContents.send('opensky:ui_action', {action}); } };
     tray.setContextMenu(Menu.buildFromTemplate([
       {label:'Show / hide opensky', click:toggleWindow},
+      {label:'Start / stop stream', click:()=>uiAction('stream-toggle')},
+      {label:'Run self-test', click:()=>uiAction('self-test')},
+      {label:'First-run setup', click:()=>uiAction('firstrun')},
+      {label:'Session history', click:()=>uiAction('history')},
+      {label:'Settings', click:()=>uiAction('settings')},
+      {label:'Keyboard shortcuts', click:()=>uiAction('shortcuts')},
+      {label:'Check for updates', click:()=>uiAction('check-updates')},
+      {type:'separator'},
       {label:'Stop (let go)', click:()=>{ safety.requestStop('tray stop'); pending.clear();
         if(win) win.webContents.send('opensky:takeover', safety.stopReason()); }},
       {type:'separator'},
@@ -135,8 +170,8 @@ function showTeachOverlay(text, x, y, extra){
 }
 // Live vision capture: primary display via desktopCapturer. Last frame
 // cached in memory only (never disk by default). Thumbnail width is
-// OPENSKY_CAPTURE_WIDTH (default 960, v0.5); JPEG quality
-// OPENSKY_JPEG_QUALITY (default 0.6); bitmap kept for visual diff.
+// OPENSKY_CAPTURE_WIDTH (default 960, ultra 768); JPEG quality
+// OPENSKY_JPEG_QUALITY (default 0.6, ultra 0.5); bitmap kept for diff.
 // OPENSKY_CROP_TO_CHANGE=1 sends only the changed region (coords remapped
 // back to full display in computer-use.js).
 async function captureScreen(displayId){
@@ -274,7 +309,7 @@ ipcMain.handle('opensky:observe_screen', async ()=>{
 ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
   return {...r, queue: queue.size, working: safety.isWorking(),
-    dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), brain:providers.configuredProviders(), opencode:r.opencode||null,
+    dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), ultra:ultra.status(process.env), brain:providers.configuredProviders(), opencode:r.opencode||null,
       working:safety.isWorking(), queue:queue.size, displays:listDisplays(),
       watch:watcher.stats(), performance:{startup:performanceMod.startupStats(), memory:performanceMod.memoryStats(), idle:idleGuard.stats()}, undo:undoStack.describe(), settings:appSettings, session:restoredSession, pipeline:activePipeline?activePipeline.stats():null}};
 });
@@ -282,8 +317,10 @@ ipcMain.handle('opensky:status', async ()=>{
 // frames over IPC -> ScreenStreamCache. Privacy: only while user-started,
 // auto-stops on takeover/Stop/quit, frames in memory only.
 ipcMain.handle('opensky:stream_start', ()=>{
-  const stats = streamCache.start();
-  audit(ROOT,{event:'stream_start', target_fps:stats.target_fps});
+  const stats = streamCache.start(); // refreshes ultra config first
+  audit(ROOT,{event:'stream_start', target_fps:stats.target_fps,
+    ultra:stats.ultra, adaptive_fps:stats.adaptive_fps,
+    frame_width:stats.frame_width, jpeg_quality:stats.jpeg_quality});
   return {ok:true, stats};
 });
 ipcMain.handle('opensky:stream_stop', ()=>{ stopStream('user'); return {ok:true, stats:streamCache.stats()}; });
@@ -321,9 +358,10 @@ function liveClient(audioReply){
   });
 }
 ipcMain.handle('opensky:live_start', async (_e, opts)=>{
-  if(!geminiLive.enabled()) return {ok:false,
-    message:'Gemini Live off: set OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY in .env, restart.'};
+  if(!geminiLive.preferred()) return {ok:false,
+    message:'Gemini Live off: set GEMINI_API_KEY (ultra prefers Live) or OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY in .env, restart.'};
   try{ const c = liveClient(opts && opts.audioReply); await c.connect();
+    c.startKeepAlive(ultra.resolveConfig(process.env).keepAliveMs);
     audit(ROOT,{event:'live_start', audio_reply:!!(opts&&opts.audioReply)});
     return {ok:true, status:c.status()};
   }catch(e){ return {ok:false, message:String(e.message||e)}; }
@@ -340,16 +378,17 @@ ipcMain.handle('opensky:live_activity_end', async ()=>{
   try{ return await liveClient().activityEnd(); }
   catch(e){ return {ok:false, message:String(e.message||e)}; }
 });
-ipcMain.handle('opensky:live_status', ()=> geminiLive.enabled()
-  ? {ok:true, status:liveClient().status()}
-  : {ok:false, message:'Gemini Live off (OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)'});
+ipcMain.handle('opensky:live_status', ()=> geminiLive.preferred()
+  ? {ok:true, preferred:true, warm:geminiLive.isWarm(), status:liveClient().status()}
+  : {ok:false, message:'Gemini Live off (ultra + GEMINI_API_KEY, or OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)'});
 ipcMain.handle('opensky:stream_stats', ()=> streamCache.stats());
 
 ipcMain.handle('opensky:settings_get', ()=>({ok:true, settings:appSettings,
   profiles:settingsMod.PROFILES, onboarding:settingsMod.onboardingSteps(appSettings),
   session:restoredSession}));
 ipcMain.handle('opensky:settings_set', (_e,patch)=>{
-  const saved = settingsMod.saveSettings(ROOT, patch||{}); applySettings(saved); saveSession();
+  const saved = settingsMod.saveSettings(ROOT, patch||{});
+  applySettings(saved, {patch:patch||{}}); saveSession();
   audit(ROOT,{event:'settings_set', keys:Object.keys(patch||{})});
   return {ok:true, settings:appSettings, onboarding:settingsMod.onboardingSteps(appSettings)}; });
 ipcMain.handle('opensky:onboarding_complete', (_e,patch)=>{
@@ -370,6 +409,371 @@ ipcMain.handle('opensky:wake_transcript', (_e,text)=>{
 ipcMain.handle('opensky:swarm_graph', (_e,prompt)=>{
   const tasks = swarm.decompose(String(prompt||''));
   return {ok:true, tasks, graph:swarm.graphFromPrompt(String(prompt||'')).snapshot()}; });
+// --- v1.0.0 UI wiring: first-run / errors / history / backup / preview /
+// autostart. Core modules (src/agent/firstrun.js etc.) are loaded
+// defensively: if absent or their API differs, real local fallbacks run
+// (env + PATH detection only — LIVE ONLY, no invented state).
+function optionalRequire(name){
+  try{ return require('./agent/'+name); }
+  catch(e){ if(e.code!=='MODULE_NOT_FOUND') console.warn(name+' unavailable:', e.message);
+    return null; }
+}
+const firstrunCore = optionalRequire('firstrun');
+const errorsCore = optionalRequire('errors');
+const historyCore = optionalRequire('history');
+const backupCore = optionalRequire('backup');
+const previewCore = optionalRequire('preview');
+const autostartCore = optionalRequire('autostart');
+const selftestCore = optionalRequire('selftest');
+async function callCore(mod, names, args){
+  if(!mod) return undefined;
+  for(const n of names){
+    if(typeof mod[n]==='function'){
+      try{ return await mod[n](...(args||[])); }
+      catch(e){ console.warn('core '+n+' failed, using fallback:', e.message); return undefined; }
+    }
+  }
+  if(typeof mod==='function' && names.includes('default')){
+    try{ return await mod(...(args||[])); }catch(_){ return undefined; }
+  }
+  return undefined;
+}
+function onPath(cmd){
+  const dirs=String(process.env.PATH||'').split(path.delimiter).filter(Boolean);
+  const exts=process.platform==='win32'
+    ? String(process.env.PATHEXT||'.EXE;.CMD;.BAT').split(';') : [''];
+  for(const d of dirs) for(const ext of exts){
+    try{ if(fs.existsSync(path.join(d, cmd+ext.toLowerCase())) ||
+            fs.existsSync(path.join(d, cmd+ext))) return true; }catch(_){}
+  }
+  return false;
+}
+function portalGuide(){
+  if(process.platform==='win32') return 'Windows permissions: Settings → Privacy & security → '+
+    'Microphone (allow opensky/Electron) for push-to-talk; screen capture needs no portal, '+
+    'but a locked/UAC secure desktop cannot be captured or clicked.';
+  if(process.platform==='darwin') return 'macOS permissions: System Settings → Privacy & '+
+    'Security → Screen Recording + Accessibility + Microphone — allow opensky, then restart it.';
+  return 'Linux/Wayland portal: screen capture goes through xdg-desktop-portal — grant the '+
+    'permission prompt and install your compositor backend (e.g. xdg-desktop-portal-hyprland '+
+    'on Hyprland, xdg-desktop-portal-gnome on GNOME). X11 needs no portal. Hands need ydotool '+
+    '(daemon + /dev/uinput) on Wayland or xdotool on X11.';
+}
+function brainConfigured(){
+  return !!(process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY ||
+    process.env.OPENAI_API_KEY || process.env.OPENSKY_LOCAL==='1' || onPath('opencode'));
+}
+function firstrunFallback(){
+  const win=process.platform==='win32', mac=process.platform==='darwin';
+  const hands = win||mac ? {ok:true, detail:'built-in OS hands backend'}
+    : onPath('ydotool') ? {ok:true, detail:'ydotool found on PATH'}
+    : onPath('xdotool') ? {ok:true, detail:'xdotool found (X11/XWayland apps)'}
+    : {ok:false, detail:'no ydotool/xdotool on PATH',
+       hint:'Install ydotool (Wayland) or xdotool (X11), or cua-driver',
+       copy: win?'': 'sudo pacman -S ydotool  # or: sudo apt install ydotool xdotool'};
+  const checks=[
+    {id:'brain', label:'Brain (live model)', ok:brainConfigured(),
+     detail:brainConfigured()?'configured via env/OpenCode/local'
+       :'brain not configured — add GEMINI_API_KEY or install OpenCode',
+     hint:'Add GEMINI_API_KEY to .env, or install OpenCode CLI and run /connect',
+     copy:'GEMINI_API_KEY=your-key-here  # in .env, then restart opensky'},
+    {id:'hands', label:'Hands (click/type backend)', ...hands},
+    {id:'screen', label:'Screen capture / portal', ok:win, warn:!win,
+     detail:win?'desktopCapturer, no portal needed'
+       :'portal permission is granted at first capture — run self-test / stream to trigger it',
+     hint:portalGuide()},
+    {id:'mic', label:'Microphone (push-to-talk)', ok:false, warn:true,
+     detail:'permission is granted by the OS at first mic use; typing always works',
+     hint:portalGuide()},
+    {id:'opencode', label:'OpenCode CLI (free models)', ok:onPath('opencode'),
+     detail:onPath('opencode')?'found on PATH':'not on PATH (optional if a key is set)',
+     hint:'Install OpenCode CLI, then run: opencode  →  /connect', copy:'opencode'},
+    {id:'tesseract', label:'tesseract OCR (optional)', ok:onPath('tesseract'),
+     detail:onPath('tesseract')?'found on PATH':'not installed — OCR grounding unavailable',
+     hint:'Install tesseract for OCR text grounding',
+     copy:win?'winget install UB-Mannheim.TesseractOCR':'sudo pacman -S tesseract  # or: sudo apt install tesseract-ocr'},
+    {id:'agent-browser', label:'agent-browser (optional)', ok:onPath('agent-browser'),
+     detail:onPath('agent-browser')?'found on PATH':'not installed — browser skill limited',
+     hint:'Install agent-browser for full browser control', copy:'npm install -g agent-browser'},
+    {id:'live-only', label:'Live-only mode',
+     ok:process.env.OPENSKY_ALLOW_MOCK!=='1',
+     detail:process.env.OPENSKY_ALLOW_MOCK==='1'
+       ?'OPENSKY_ALLOW_MOCK=1 (dev only) — mock planner allowed'
+       :'OPENSKY_LIVE_ONLY=1 (default) — real brain or honest error, never invented results'},
+  ];
+  const passed=checks.filter(c=>c.ok).length;
+  return {ok:true, source:'fallback', platform:process.platform,
+    brainConfigured:brainConfigured(), checks,
+    readiness:Math.round(100*passed/checks.length),
+    portalGuide:portalGuide()};
+}
+ipcMain.handle('opensky:firstrun_status', async ()=>{
+  const core=await callCore(firstrunCore,
+    ['checkDependencies','status','check','run','getStatus','firstRunStatus','readiness','default'],
+    [{root:ROOT, env:process.env, platform:process.platform, settings:appSettings}]);
+  if(core && Array.isArray(core.dependencies)) // real firstrun.js shape
+    return {ok:true, source:'core', platform:core.platform,
+      readiness:core.score, summary:core.summary,
+      brainConfigured:!!(core.brain&&core.brain.configured),
+      checks:core.dependencies.filter(d=>d.status!=='not-applicable').map(d=>({
+        id:d.id, label:d.label, ok:d.status==='found',
+        warn:d.status!=='found' && d.level!=='required',
+        detail:d.found||d.purpose||'',
+        hint:(d.installCommands||[]).join('  ·  '),
+        copy:(d.installCommands||[])[0]||''})),
+      portalGuide:(core.permissions||[])
+        .map(g=>g.title+':\n'+(g.steps||[]).map(x=>'• '+x).join('\n')).join('\n\n')
+        || portalGuide()};
+  if(core && (core.checks||core.items))
+    return {ok:true, source:'core', portalGuide:portalGuide(),
+      brainConfigured:brainConfigured(), ...core};
+  return firstrunFallback();
+});
+ipcMain.handle('opensky:self_test', async ()=>{
+  const r=await callCore(selftestCore, ['runSelfTest','run','selfTest'],
+    [{root:ROOT, env:process.env}]);
+  if(r) return {ok:!!r.ok, ...r};
+  return {ok:false, overall:'fail',
+    message:'Self-test module unavailable in this build. Nothing was checked.'};
+});
+function explainErrorFallback(message){
+  const m=String(message||'');
+  if(/429|rate.?limit|quota/i.test(m)) return {title:'The brain is rate-limited',
+    hint:'Wait a bit, or add another provider key / install OpenCode, then Retry.'};
+  if(/portal|permission|denied|not allowed/i.test(m)) return {title:'Permission needed',
+    hint:'Grant the screen/mic permission prompt (see setup 🚀 guide), then Retry.'};
+  if(/brain not configured|GEMINI_API_KEY|no.*api.?key/i.test(m))
+    return {title:'Brain not configured',
+      hint:'Add GEMINI_API_KEY to .env or install OpenCode CLI and /connect, then restart.'};
+  if(/network|fetch|ECONN|timeout|timed out/i.test(m)) return {title:'Network problem',
+    hint:'Check your connection, then Retry.'};
+  if(/not found|no such|missing|ENOENT/i.test(m)) return {title:'Something it needs is missing',
+    hint:'Open setup (🚀): the checklist shows the real missing dependency + install hint.'};
+  return {title:'That did not work',
+    hint:'Nothing was claimed done. Fix the cause, then Retry re-runs your last task.'};
+}
+ipcMain.handle('opensky:error_explain', async (_e, message)=>{
+  const core=await callCore(errorsCore,
+    ['translateError','explain','classify','friendly','humanize','describe','default'],
+    [String(message||'')]);
+  if(core && (core.title||core.hint||core.fix))
+    return {ok:true, source:'core', title:core.title||'That did not work',
+      hint:core.hint||[core.explanation, core.fix&&('Fix: '+core.fix)]
+        .filter(Boolean).join(' '),
+      retryable:core.retryable, message:String(message||'')};
+  return {ok:true, source:'fallback', ...explainErrorFallback(message),
+    message:String(message||'')};
+});
+// Real session history: core history.js if present, else in-memory real runs.
+const historyFallback=[];
+let historyStoreCache=null, historyStoreRoot=null;
+function historyStore(){
+  if(!historyCore || typeof historyCore.createHistoryStore!=='function') return null;
+  if(!historyStoreCache || historyStoreRoot!==ROOT){
+    historyStoreCache=historyCore.createHistoryStore(ROOT);
+    historyStoreRoot=ROOT;
+  }
+  return historyStoreCache;
+}
+function recordHistory(prompt, summary, brain){
+  const entry={prompt:String(prompt).slice(0,500),
+    summary:String(summary||'').slice(0,500), brain:brain||'',
+    at:new Date().toISOString()};
+  historyFallback.unshift(entry); historyFallback.splice(200);
+  try{ const store=historyStore();
+    if(store) store.record({...entry, message:entry.summary, ok:true});
+  }catch(e){ console.warn('history record failed:', e.message); }
+  return entry;
+}
+ipcMain.handle('opensky:history_list', async (_e, query)=>{
+  const q=String(query||'').toLowerCase();
+  let coreItems=null;
+  try{ const store=historyStore();
+    if(store) coreItems=String(query||'').trim()
+      ? store.search(String(query), {limit:50}) : store.list({limit:50});
+  }catch(e){ console.warn('history list failed:', e.message); }
+  if(Array.isArray(coreItems) && coreItems.length)
+    return {ok:true, source:'core',
+      items:coreItems.map(i=>({...i, summary:i.summary||i.message||''}))};
+  const items=historyFallback.filter(i=>!q ||
+    (i.prompt+' '+i.summary).toLowerCase().includes(q));
+  return {ok:true, source:'fallback', items,
+    message:items.length?'':'No sessions yet'};
+});
+function stripSecrets(obj){
+  if(Array.isArray(obj)) return obj.map(stripSecrets);
+  if(obj && typeof obj==='object'){
+    const out={};
+    for(const [k,v] of Object.entries(obj)){
+      if(/key|token|secret|password|credential/i.test(k)) continue;
+      out[k]=stripSecrets(v);
+    }
+    return out;
+  }
+  return obj;
+}
+ipcMain.handle('opensky:settings_export', async ()=>{
+  const core=await callCore(backupCore,
+    ['exportBundle','exportSettings','backup','createBackup','export','serialize'],
+    [{settings:appSettings, appVersion:app.getVersion()}]);
+  const data=stripSecrets(core || {
+    app:'opensky', version:app.getVersion(),
+    exportedAt:new Date().toISOString(), settings:appSettings});
+  audit(ROOT,{event:'settings_export', source:core?'core':'fallback'});
+  return {ok:true, source:core?'core':'fallback', data,
+    message:'Settings exported (no secrets included).'};
+});
+ipcMain.handle('opensky:settings_import', async (_e, payload)=>{
+  try{
+    // Real backup.js bundles carry kind/version; plain settings JSON
+    // (older export) goes through the fallback path below.
+    const core=(payload && payload.kind)
+      ? await callCore(backupCore,
+          ['importBundle','importSettings','restore','importBackup','import'],
+          [payload, {root:ROOT, currentVersion:app.getVersion()}])
+      : undefined;
+    if(core){
+      if(!core.ok) return {ok:false,
+        message:core.message||'Import failed. Nothing changed.'};
+      if(core.settings){ applySettings(core.settings); saveSession(); }
+      audit(ROOT,{event:'settings_import', source:'core'});
+      return {ok:true, source:'core', settings:appSettings,
+        message:core.message||'Settings imported.'};
+    }
+    const incoming=stripSecrets((payload&&payload.settings)||payload||{});
+    if(!incoming || typeof incoming!=='object' || !Object.keys(incoming).length)
+      return {ok:false, message:'Import failed: no settings found in that file. Nothing changed.'};
+    const saved=settingsMod.saveSettings(ROOT, {...appSettings, ...incoming});
+    applySettings(saved); saveSession();
+    audit(ROOT,{event:'settings_import', source:'fallback',
+      keys:Object.keys(incoming)});
+    return {ok:true, source:'fallback', settings:appSettings,
+      message:'Settings imported (secrets in the file were ignored).'};
+  }catch(e){ return {ok:false, message:'Import failed: '+e.message+'. Nothing changed.'}; }
+});
+function autostartDesktopFile(){
+  return path.join(app.getPath('home'), '.config', 'autostart', 'opensky.desktop');
+}
+function autostartOpts(){
+  return {platform:process.platform, home:app.getPath('home'),
+    execPath:process.execPath, args:app.isPackaged?[]:[APP_ROOT]};
+}
+async function autostartState(){
+  const core=await callCore(autostartCore, ['status','get','isEnabled','enabled'],
+    [autostartOpts()]);
+  if(core!==undefined)
+    return {ok:true, source:'core',
+      enabled:!!(typeof core==='boolean'?core:(core.enabled!==undefined?core.enabled:core.on)),
+      message:(core&&core.message)||''};
+  if(process.platform==='linux')
+    return {ok:true, source:'fallback', enabled:fs.existsSync(autostartDesktopFile()),
+      message:'Linux autostart via ~/.config/autostart/opensky.desktop'};
+  try{ const s=app.getLoginItemSettings();
+    return {ok:true, source:'fallback', enabled:!!s.openAtLogin,
+      message:'Login item via OS settings'};
+  }catch(e){ return {ok:false, enabled:false, message:'Autostart unavailable: '+e.message}; }
+}
+ipcMain.handle('opensky:autostart_get', ()=>autostartState());
+ipcMain.handle('opensky:autostart_set', async (_e, on)=>{
+  const want=!!on;
+  const core=await callCore(autostartCore, [want?'enable':'disable'],
+    [autostartOpts()]);
+  if(core!==undefined){
+    if(core.ok===false) return {ok:false, enabled:!want,
+      message:core.message||'Autostart change failed.'};
+    audit(ROOT,{event:'autostart_set', enabled:want, source:'core'});
+    const st=await autostartState();
+    return {...st, message:(core&&core.message)||('Autostart '+(want?'on':'off')+'.')};
+  }
+  try{
+    if(process.platform==='linux'){
+      const file=autostartDesktopFile();
+      if(want){
+        fs.mkdirSync(path.dirname(file), {recursive:true});
+        const exec=app.isPackaged ? '"'+process.execPath+'"'
+          : '"'+process.execPath+'" "'+APP_ROOT+'"';
+        fs.writeFileSync(file, '[Desktop Entry]\nType=Application\nName=opensky\n'+
+          'Exec='+exec+'\nX-GNOME-Autostart-enabled=true\n');
+      } else if(fs.existsSync(file)) fs.unlinkSync(file);
+    } else {
+      app.setLoginItemSettings({openAtLogin:want,
+        path:process.execPath, args:app.isPackaged?[]:[APP_ROOT]});
+    }
+    audit(ROOT,{event:'autostart_set', enabled:want, source:'fallback'});
+    return {ok:true, source:'fallback', enabled:want,
+      message:'Autostart '+(want?'on — opensky will start at login':'off')+'.'};
+  }catch(e){ return {ok:false, enabled:!want,
+    message:'Autostart change failed: '+e.message}; }
+});
+// Risky preview: classify send/delete/pay/close, ghost marker on screen,
+// confirm card in renderer — always before execution, via approval flow.
+function previewFallback(step){
+  const t=((step&&step.action)||'')+' '+((step&&step.label)||'');
+  const kind=/\b(send|post|reply|message)\b/i.test(t)?'send'
+    :/\b(delete|trash|remove)\b/i.test(t)?'delete'
+    :/\b(pay|buy|checkout|purchase)\b/i.test(t)?'pay'
+    :/\b(close|quit|kill)\b/i.test(t)?'close':null;
+  if(!kind) return {risky:false, kind:null};
+  return {risky:true, kind,
+    title:'About to '+kind,
+    detail:'opensky is about to '+kind+': '+((step&&step.label)||(step&&step.action)||'')+
+      '. Ghost marker shows where; nothing happens until you confirm.',
+    confirmLabel:'Yes, '+kind,
+    ghost:(typeof (step&&step.x)==='number' && typeof (step&&step.y)==='number')
+      ? {x:step.x, y:step.y} : null};
+}
+async function previewRisky(step){
+  const core=await callCore(previewCore,
+    ['previewStep','preview','classify','previewAction','describe','assess'],
+    [step||{}]);
+  const cls=core && (core.classification||core);
+  const corePreview=(cls && cls.risky!==undefined)
+    ? {source:'core', risky:!!cls.risky, kind:cls.category||cls.kind||null,
+       title:cls.category?('About to '+cls.category):'Risky action',
+       detail:cls.confirmPrompt||cls.reason||'',
+       confirmLabel:cls.category?('Yes, '+cls.category):'Yes, do it'}
+    : null;
+  const fallback=previewFallback(step);
+  const preview=(corePreview && corePreview.risky) ? corePreview
+    : fallback.risky ? {source:'fallback', ...fallback}
+    : corePreview || {source:'fallback', ...fallback};
+  if(preview.risky){
+    const g=preview.ghost||{};
+    const x=typeof g.x==='number'?g.x:(typeof (step&&step.x)==='number'?step.x:undefined);
+    const y=typeof g.y==='number'?g.y:(typeof (step&&step.y)==='number'?step.y:undefined);
+    if(process.env.OPENSKY_GHOST_CURSOR!=='off')
+      try{ showTeachOverlay(preview.detail||preview.title||'Risky action — confirm in the pill',
+        x, y, {shape:'ghost'}); }catch(_){}
+    audit(ROOT,{event:'risky_preview', kind:preview.kind||null,
+      action:(step&&step.action)||null});
+  }
+  return preview;
+}
+ipcMain.handle('opensky:preview_risky', async (_e, step)=>
+  ({ok:true, preview:await previewRisky(step||{})}));
+ipcMain.handle('opensky:perf_budget', ()=>{
+  const stream=streamCache.stats(), sp=speed.latencyStats.stats();
+  const mem=performanceMod.memoryStats();
+  const u=ultra.status(process.env);
+  const fps=stream.active?stream.measured_fps:null;
+  const brainMs=sp.last_brain_ms;
+  const warn=(fps!=null&&stream.target_fps&&fps<stream.target_fps*0.6)||
+             (brainMs!=null&&brainMs>8000)||mem.over_cap;
+  const p50=sp.brain_p50_ms, p95=sp.brain_p95_ms;
+  return {ok:!warn, warn, fps, targetFps:stream.target_fps||null,
+    currentFps:stream.current_fps||null, adaptiveFps:!!stream.adaptive_fps,
+    brainMs:brainMs==null?null:brainMs,
+    brainP50Ms:p50, brainP95Ms:p95, latencyStatus:sp.latency_status,
+    ultra:u, memoryMb:mem.rss_mb, capMb:mem.cap_mb,
+    line:'budget '+(warn?'⚠ warn':'✓ ok')+
+      ' · ultra '+(u.enabled?'on':'off')+
+      ' · fps '+(fps==null?'stream off':fps+'/'+(stream.target_fps||'—')+
+        (stream.adaptive_fps?' adaptive '+stream.fps_min+'-'+stream.fps_max:''))+
+      ' · brain '+(brainMs==null?'p50/p95 unknown (no task yet)'
+        :'p50 '+p50+'ms p95 '+p95+'ms')+
+      ' · memory '+mem.rss_mb+'MB / '+mem.cap_mb+'MB cap'};
+});
+
 // Speculative pre-plan on interim voice transcript: plan ONLY, never run.
 ipcMain.handle('opensky:preplan', async (_e, interim)=>{
   latency.mark('stt_interim');
@@ -383,7 +787,9 @@ async function executeOne(step){
     return {step, ok:false, verified:false, message:'Blocked by permission profile: '+perm.reason+'. Nothing was done.'};
   if(perm.decision==='ask' && safety.needsApproval(step)){
     const id = String(++seq); pending.set(id, step);
-    return {step, ok:false, verified:false, needsApproval:true, approvalId:id, message:'Waiting for your approval.'};
+    const preview = await previewRisky(step); // ghost + confirm, before anything runs
+    return {step, ok:false, verified:false, needsApproval:true, approvalId:id, preview,
+      message:'Waiting for your approval.'};
   }
   try{
     const r = verifyResult(step, await tools.execute(step, ctx()));
@@ -417,7 +823,9 @@ ipcMain.handle('opensky:run', (_e, prompt, meta)=> queue.enqueue(String(prompt),
     activePipeline = pipeline;
     const piped = await pipeline.run(groups);
     const results = piped.results.flatMap(r=>Array.isArray(r)?r:[r]);
-    return { brain, attempts, results, summary: honestSummary(results), queue: queue.size,
+    const summary = honestSummary(results);
+    recordHistory(String(prompt), summary, brain);
+    return { brain, attempts, results, summary, queue: queue.size,
       pipeline:pipeline.stats(), swarm:{tasks:graphTasks,
         graph:swarm.graphFromPrompt(String(prompt)).snapshot()} };
   }finally{ safety.setWorking(false); stopTakeoverWatch(); }
@@ -430,6 +838,7 @@ ipcMain.handle('opensky:approve', async (_e, id, approved)=>{
   if(safety.isAborted()) return {ok:false, verified:false, message:'Stopped by you. I let go.'};
   safety.setWorking(true); startTakeoverWatch();
   try{
+    await previewRisky(step); // ghost marker again, right before execution
     // Approving a computer_use step grants a bounded gesture session.
     const extra = {approved:true, // approval modal was accepted
       ...(['computer_use','app_skill'].includes(step.action)
@@ -462,7 +871,15 @@ app.whenReady().then(()=>{
     }, {useSystemPicker:false});
   }catch(e){ console.warn('Display media handler unavailable:', e.message); }
   createWindow(); createTray();
-  providers.prefetch().catch(()=>{}); // warm model list/status in background
+  // Ultra warm-up on start: Gemini Live WS connect + keep-alive and
+  // OpenCode serve (when ultra+key / binary present), plus provider
+  // prefetch. Background only; failures are audited, never faked.
+  providers.warmup().then((r)=>{
+    audit(ROOT,{event:'ultra_warmup', ultra:!!r.ultra,
+      status:r.warmup && r.warmup.status,
+      live:r.warmup && r.warmup.live && r.warmup.live.status,
+      opencode:r.warmup && r.warmup.opencode && r.warmup.opencode.status});
+  }).catch(()=>{});
   if(!globalShortcut.register('CommandOrControl+Alt+Space', toggleWindow))
     console.warn('Ctrl+Alt+Space is taken by another app; use the tray / pill click.');
   if(!globalShortcut.register('CommandOrControl+Alt+Escape', ()=>{

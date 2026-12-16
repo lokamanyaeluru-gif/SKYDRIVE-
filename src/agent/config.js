@@ -14,4 +14,10 @@ function loadEnv(root){
   }
   return loaded;
 }
-module.exports = { loadEnv };
+const ultra = require('./ultra');
+// Ultra-low-latency config (frame width / JPEG quality / stream fps /
+// batch / prefetch / reflex / warmup) resolves from env in one place:
+// explicit env wins, ultra defaults apply when OPENSKY_ULTRA is on
+// (default when GEMINI_API_KEY is present), normal defaults otherwise.
+function ultraConfig(env){ return ultra.resolveConfig(env || process.env); }
+module.exports = { loadEnv, ultraConfig };

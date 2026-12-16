@@ -36,6 +36,12 @@ const selftest = require('./selftest');
 const security = require('./security');
 const reliability = require('./reliability');
 const performanceMod = require('./performance');
+const firstrun = require('./firstrun');
+const historyMod = require('./history');
+const backup = require('./backup');
+const autostart = require('./autostart');
+const liveOnly = require('./live-only');
+const ultra = require('./ultra');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -68,7 +74,7 @@ function appMap(platform, env){
   return { // linux / Omarchy
     notepad:{command:'gedit'}, calc:{command:'gnome-calculator'}, calculator:{command:'gnome-calculator'},
     explorer:{command:'xdg-open',args:[os.homedir()]}, files:{command:'xdg-open',args:[os.homedir()]},
-    terminal:{command:env.TERMINAL||'xterm'}, browser:{command:'xdg-open',args:['https://example.com']},
+    terminal:{command:env.TERMINAL||'xterm'}, browser:{command:env.BROWSER||'firefox'},
     chrome:{command:'google-chrome'}, chromium:{command:'chromium'}, edge:{command:'microsoft-edge'},
     code:{command:'code'}, vscode:{command:'code'}, opencode:{command:'opencode'},
     settings:{command:'gnome-control-center'}, paint:{command:'gimp'}
@@ -175,23 +181,35 @@ function searchFiles(base, query, limit=50){
 async function execute(step, ctx){
   const root = ctx.root;
   switch(step.action){
-    case 'chat': return {ok:true, proof:'chat-reply', message: step.text || 'Done.'};
+    case 'chat': return step.text
+        ? {ok:true, proof:'chat-reply', message: step.text}
+        : {ok:false, message:'Empty reply from the brain; nothing was done or claimed.'};
+    case 'setup_error': return {ok:false, configured:false,
+        setupError: step.setupError || liveOnly.setupError([], ctx.env),
+        message: step.text || liveOnly.setupError([], ctx.env).message};
     case 'status': {
       const s = await adapters.statusAll();
       const hb = hands.backendStatus(ctx);
       const vb = providers.configuredProviders(ctx.env, ctx);
       const oc = await opencode.status(ctx.env, ctx);
       const sp = speed.latencyStats.stats();
+      const ultraStatus = ultra.status(ctx.env);
       return {ok:true, proof:'status-check', brain:vb, opencode:oc, speed:sp,
+        ultra:ultraStatus,
         message: s.message + '\n' + hb.message +
-        '\nbrain=' + (vb[0] || 'mock') + ' (chain: ' + (vb.length ? vb.join(', ') : 'mock, no key / no OpenCode CLI free model') + ')' +
+        '\nbrain=' + (vb[0] || 'none configured') + ' (chain: ' + (vb.length ? vb.join(', ') : 'none — live-only setup error until a key/OpenCode/local model is configured') + ')' +
+        '\nlive-only: ' + (liveOnly.mockAllowed(ctx.env) ? 'OFF (mock explicitly allowed by OPENSKY_ALLOW_MOCK=1, dev/test)' : 'ON (no mock/fake data)') +
         '\nlast brain ms: ' + (sp.last_brain_ms==null ? '— (no brain call yet)' : sp.last_brain_ms) +
         ' · last step ms: ' + (sp.last_step_ms==null ? '—' : sp.last_step_ms) +
-        (sp.brain_ms ? ` · brain avg ${sp.brain_ms.avg}ms p95 ${sp.brain_ms.p95}ms (n=${sp.brain_ms.n})` : '') +
-        '\ngemini live: ' + (geminiLive.enabled(ctx.env) ? 'enabled ('+geminiLive.modelName(ctx.env)+')'
-          : 'off (set OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)') +
+        (sp.brain_ms ? ` · brain avg ${sp.brain_ms.avg}ms p50 ${sp.brain_ms.p50}ms p95 ${sp.brain_ms.p95}ms (n=${sp.brain_ms.n})` : ' · brain p50/p95 unknown (no measured brain calls yet)') +
+        '\n' + ultraStatus.summary +
+        '\ngemini live: ' + (geminiLive.enabled(ctx.env) ? 'enabled ('+geminiLive.modelList(ctx.env).join(' → ')+')'
+          : geminiLive.preferred(ctx.env)
+            ? 'preferred by ultra ('+geminiLive.modelList(ctx.env).join(' → ')+
+              (geminiLive.isWarm() ? ', socket warm' : ', socket not warm yet — REST Gemini until warmup connects')+')'
+            : 'off (set OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY, or ultra with GEMINI_API_KEY)') +
         '\n' + oc.message +
-        '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY or install OpenCode CLI)') +
+        '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none configured (set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY or install OpenCode CLI)') +
         '\nscreen capture: ' + (typeof ctx.observe==='function' ? 'wired (Electron desktopCapturer)' : 'not wired in this context') +
         '\nconnectors:\n' + connectors.connectorStatus(ctx.env) +
         '\nscreen stream: ' + (ctx.streamStats ? JSON.stringify(ctx.streamStats()) : 'not active (start it in the pill)') +
@@ -208,7 +226,7 @@ async function execute(step, ctx){
         '\nlocal models: ' + (ctx.localStatus ? JSON.stringify(ctx.localStatus) : 'probe with "local models" (Ollama/LM Studio auto-discover)') +
         '\nconnectors v0.8: calendar/email/files MCP templates, clipboard, window, terminal/code agent, macros, plugins, OCR' +
         '\nreliability: breakers ' + JSON.stringify(reliability.breakerStatus()) +
-        '\nperformance: ' + JSON.stringify({startup:performanceMod.startupStats(), memory:performanceMod.memoryStats(ctx.env)}) +
+        '\nperformance budget: ' + JSON.stringify(performanceMod.budgetStatus({env:ctx.env, latency:sp, ultra:true, streamStats:ctx.streamStats?ctx.streamStats():undefined})) +
         '\nselftest: say "selftest" for every subsystem (ok/warn/fail)'};
     }
     case 'selftest': {
@@ -229,8 +247,10 @@ async function execute(step, ctx){
     case 'open_url': {
       const url = new URL(step.url);
       if(!['http:','https:'].includes(url.protocol)) throw new Error('Only http/https URLs can be opened.');
-      if(ctx.openExternal) await ctx.openExternal(url.toString());
-      return {ok:true, proof: ctx.openExternal?'shell.openExternal':'url-validated (no opener in this context)',
+      if(!ctx.openExternal) return {ok:false, configured:false,
+        message:`URL is valid (${url.toString()}) but no opener is wired in this context (needs the Electron app). Nothing was opened.`};
+      await ctx.openExternal(url.toString());
+      return {ok:true, proof:'shell.openExternal',
               message:`Opened ${url.toString()}`};
     }
     case 'open_app': {
@@ -530,6 +550,80 @@ async function execute(step, ctx){
          shareWebhook:(ctx.env||process.env).OPENSKY_SHARE_WEBHOOK_URL});
     }
     case 'phrasebook': return {ok:true, proof:'phrasebook', message:i18n.phrasebook(step.lang)};
+    case 'firstrun_check': {
+      const report = firstrun.checkDependencies({platform:ctx.platform,
+        env:ctx.env, which:ctx.whichFn, electronVersion:ctx.electronVersion});
+      return {ok:true, proof:'firstrun-check:'+report.score+'/'+report.level,
+        firstrun:report, message:firstrun.formatReport(report)};
+    }
+    case 'history_search': {
+      const store = ctx.historyStore ||
+        new historyMod.HistoryStore(ctx.historyDir || root);
+      const hits = step.query ? store.search(step.query, {limit:step.limit||20})
+        : store.list({limit:step.limit||20});
+      return {ok:true, proof:'history-search:'+hits.length, hits,
+        message:hits.length
+          ? hits.map(h=>`[${h.at}] ${h.action||'task'} ${h.ok===null?'':h.ok?'ok':'failed'} — ${h.prompt||h.label||h.message||''}`).join('\n')
+          : 'No history entries match (history is recorded live; nothing is invented).'};
+    }
+    case 'history_clear': {
+      if(ctx.approved !== true) return {ok:false, needsApproval:true,
+        message:'Clearing history needs explicit approval. Nothing was cleared.'};
+      const store = ctx.historyStore ||
+        new historyMod.HistoryStore(ctx.historyDir || root);
+      const r = store.clear();
+      return {ok:true, proof:'history-clear:'+r.removed,
+        message:`Cleared ${r.removed} history entr${r.removed===1?'y':'ies'}.`};
+    }
+    case 'export_settings': {
+      if(ctx.approved !== true) return {ok:false, needsApproval:true,
+        message:'Exporting settings + memory needs explicit approval. Nothing was exported.'};
+      const bundle = backup.exportFromRoot(root, {appVersion:ctx.currentVersion});
+      const dest = safeJoin(workspaceRoot(root, ctx.env),
+        step.path || 'opensky-backup.json');
+      fs.mkdirSync(path.dirname(dest), {recursive:true});
+      fs.writeFileSync(dest, JSON.stringify(bundle, null, 2) + '\n');
+      return {ok:true, proof:'backup-export:'+path.basename(dest), bundle,
+        path:dest,
+        message:`Exported settings + ${bundle.memory.files.length} memory file(s) to ${dest}. ` +
+          'API keys/secrets are never included.'};
+    }
+    case 'import_settings': {
+      if(ctx.approved !== true) return {ok:false, needsApproval:true,
+        message:'Importing settings + memory needs explicit approval. Nothing was changed.'};
+      let bundle = step.bundle || ctx.importBundle || null;
+      if(!bundle && step.path){
+        const src = safeJoin(workspaceRoot(root, ctx.env), step.path);
+        try{ bundle = JSON.parse(fs.readFileSync(src, 'utf8')); }
+        catch(e){ return {ok:false, message:'Could not read backup bundle at '+step.path+': '+e.message+'. Nothing was changed.'}; }
+      }
+      if(!bundle) return {ok:false, configured:false,
+        message:'No backup bundle supplied (step.bundle or a workspace path). Nothing was changed.'};
+      const r = backup.importBundle(bundle,
+        {root, currentVersion:ctx.currentVersion});
+      if(r.ok && ctx.onSettings) ctx.onSettings(r.settings);
+      return {...r, proof:r.ok ? 'backup-import' : undefined};
+    }
+    case 'autostart_status': {
+      const r = autostart.status({platform:ctx.platform, home:ctx.home,
+        execPath:ctx.execPath, args:ctx.autostartArgs});
+      return {...r, proof:'autostart-status:'+(r.enabled?'on':'off')};
+    }
+    case 'autostart_set': {
+      if(ctx.approved !== true) return {ok:false, needsApproval:true,
+        message:'Changing autostart needs explicit approval. Nothing was changed.'};
+      const opts = {platform:ctx.platform, home:ctx.home,
+        execPath:ctx.execPath, args:ctx.autostartArgs};
+      const r = step.enabled ? autostart.enable(opts) : autostart.disable(opts);
+      return {...r, proof:r.ok ? 'autostart-'+(step.enabled?'enable':'disable') : undefined};
+    }
+    case 'performance_budget': {
+      const budget = performanceMod.budgetStatus({env:ctx.env,
+        guard:ctx.idleGuard, latency:speed.latencyStats.stats(), ultra:true,
+        streamStats:ctx.streamStats ? ctx.streamStats() : undefined});
+      return {ok:true, proof:'performance-budget:'+budget.overall, budget,
+        message:budget.summary + ' ' + JSON.stringify(budget.budgets)};
+    }
     case 'send': case 'delete': case 'pay': {
       const r = await connectors.runConnector(step, ctx);
       if(r.ok && ctx.undoStack) ctx.undoStack.push(inverseFor(step, r));

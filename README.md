@@ -7,7 +7,13 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.9.0).
+> **Honest status:** this is the cross-platform Electron build
+> (**v1.0.0 release candidate**). **Live only:** `OPENSKY_LIVE_ONLY=1`
+> is the default — dashboard, history and status show real detected
+> state only, with honest empty states ("No sessions yet", "brain not
+> configured — add GEMINI_API_KEY or install OpenCode"). The mock
+> planner exists only for development/tests behind
+> `OPENSKY_ALLOW_MOCK=1`; it is never presented as a real brain.
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -32,7 +38,7 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
 | Voice | ✅ Push-to-talk Web Speech STT, interim transcript with **speculative pre-plan (never executed; final only)**, WebAudio VAD silence detection, **barge-in** (speech stops TTS/agent), latency STT→plan→action in audit/status, **silent by default**; Whisper/Kokoro/Piper sidecar interface |
-| Brain | ✅ **Gemini Flash first when `GEMINI_API_KEY` is set** (fastest planning/vision; Gemini Live optional), **OpenCode CLI free models** as fallback (free-only, daily-limit rotation, serve-mode reuse) / OpenRouter / OpenAI-compatible, 429/503 failover + cooldown; mock offline planner with no key |
+| Brain | ✅ **Gemini Flash first when `GEMINI_API_KEY` is set** (fastest planning/vision; Gemini Live preferred in ultra mode), **OpenCode CLI free models** as fallback (free-only, daily-limit rotation, serve-mode reuse) / OpenRouter / OpenAI-compatible, 429/503 failover + cooldown; live-only by default (`OPENSKY_LIVE_ONLY=1`), mock planner only with `OPENSKY_ALLOW_MOCK=1` (dev) |
 | Memory | ✅ Markdown + long-term memory (`memory/long-term.md`), TF-IDF local search (`search memory for …`), context retrieval |
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
 | Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
@@ -60,10 +66,16 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Plugins | ✅ Local JS plugins (`plugins/<name>/plugin.json`+index.js), vm sandbox (no require/process), risk approval |
 | Telugu/English | ✅ Telugu script + transliteration voice phrases (`స్థితి`, `screen choopinchu`, `phrasebook`) |
 | Pill accessibility | ✅ Keyboard nav (Enter/Space pill, Ctrl+K / `/` focus), ARIA labels/live regions, focus-visible, reduced-motion |
-| Beautiful pill UI | ✅ Dynamic Island style: glassmorphism blur, spring expand/collapse, gradient-glow listening/working states, animated waveform, minimal idle pill (dot + opensky + mic), dark/light auto, reduced-motion + ARIA/keyboard kept. Preview: `docs/pill-preview.html` |
+| Minimal pill UI | ✅ Matte black (dark) / white (light) pill, one small status dot, clean text, thin border, subtle shadow, one accent colour, calm animations, neutral expanded panel, dark/light auto, reduced-motion + ARIA/keyboard kept |
 | Reliability + selftest | ✅ Retry/backoff (never 429), per-provider circuit breakers, timeouts, health registry; `selftest` in pill or `npm run selftest` reports every subsystem ok/warn/fail, no network/capture/secrets |
 | Prompt-injection guard | ✅ Screen/OCR/web/chat text fenced as untrusted data in planner/vision prompts, history sanitised, OCR flagged, brain plans audited for send/delete/pay the user never asked for |
-| Performance budgets | ✅ Startup marks, idle-CPU guard (watcher throttling), memory cap with cache eviction, timing in `status` |
+| Performance budgets | ✅ Startup marks, idle-CPU guard (watcher throttling), memory cap with cache eviction, timing in `status`, budget line in pill (real fps / brain ms / memory, ok/warn) |
+| First-run setup | ✅ 🚀 setup panel: real dependency checklist (env/PATH detection) with install-hint copy buttons, per-OS portal/permission guide, readiness score, **Run self-test** button |
+| Error recovery | ✅ Plain-language error card with fix hint + **Retry** (re-runs your last task); nothing claimed done on failure |
+| Risky preview | ✅ Send/delete/pay/close show a ghost marker + confirm card **before** execution, through the existing approval flow |
+| Session history | ✅ 🕘 searchable history of real sessions only; honest "No sessions yet" when empty |
+| Settings backup / autostart | ✅ Export/import settings JSON (secrets stripped), start-at-login toggle (login item / `~/.config/autostart`) |
+| Shortcuts help / tray | ✅ `?` key or tray: show/hide, start/stop stream, self-test, setup, history, settings, shortcuts, check updates, stop, quit |
 | Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
 
 ## Clone and run
@@ -85,7 +97,8 @@ what `hyprctl clients` shows).
 ### Windows (PowerShell)
 
 Needs Git and Node.js 18+ (`node --version`). Same app, same pill:
-always-on-top frameless window, system-tray icon (Show/hide, Stop, Quit),
+always-on-top frameless window, system-tray icon (show/hide, stream,
+self-test, setup, history, settings, shortcuts, updates, stop, quit),
 single-instance (double-clicking again focuses the pill), Ctrl+Alt+Space
 show/hide, Esc / Ctrl+Alt+Esc stop, mouse-move takeover.
 
@@ -130,15 +143,14 @@ folder (`%APPDATA%\opensky` on Windows), not in Program Files. Set
 `OPENSKY_HOME` to override. Building the Windows installer on Linux is
 not supported here — run `dist:win` on Windows.
 
-## Brain (optional — runs with no key)
+## Brain (live only — configure one)
 
-With no key, the **mock planner** handles `open https://…`, `open terminal`,
-`list files`, `read hello.txt`, `write notes.txt: hello`, `find file hello`,
-`run echo hi`, `remember …`, `what do you remember`, `research …`,
-`youtube search …`, `teach me …`, `status`, chained tasks
-(`list files and then read hello.txt`), parallel tasks
-(`research gta 6 in the meantime remember …`), and routes send/delete/pay
-to the approval gate.
+`OPENSKY_LIVE_ONLY=1` is the default: opensky runs on a **real** brain
+(Gemini key, OpenCode free models, OpenRouter/OpenAI-compatible, or a
+local model) or it says so honestly — "brain not configured — add
+GEMINI_API_KEY or install OpenCode". It never invents a plan, a metric,
+or a result. The mock planner is a development/test double only, behind
+`OPENSKY_ALLOW_MOCK=1`, and is never shown as a real brain in the UI.
 
 **Fastest: Gemini API.** Put `GEMINI_API_KEY` in `.env` and Gemini Flash
 is auto-selected first for planning and vision (`status` shows
@@ -176,7 +188,7 @@ How it behaves: `OPENSKY_OPENCODE=auto|on|off` (default `auto`),
 provider/model` forces one model, and `OPENSKY_OPENCODE_FREE_ONLY=1`
 (default) means opensky **refuses paid/unknown models — never silently
 paid**. On a free model's daily/rate limit it cools that model down and
-rotates to the next free one, then fails over to Gemini/OpenRouter/mock.
+rotates to the next free one, then fails over to another configured provider (Gemini/OpenRouter/local) or reports an honest error — live-only, no invented fallback result.
 Vision attaches the screenshot as a temp file (`opencode run -f frame.png
 --model <free>`), deleted right after; if the free model cannot see
 images it fails over honestly. The CLI runs with cwd = the opensky
@@ -188,8 +200,9 @@ may require Console sign-in (a signed-out provider may not even appear
 in `opencode models`), and prompts sent to free models may be used for
 training — do not send secrets, passwords, or private files through them.
 
-Providers fail over on 429/503 with a cooldown, then fall back to mock —
-the task never dead-ends. `OPENSKY_PROVIDER=opencode` forces OpenCode
+Providers fail over on 429/503 with a cooldown between **configured**
+providers; if none is configured/available you get a plain-language
+error card with a fix hint and Retry, never an invented result. `OPENSKY_PROVIDER=opencode` forces OpenCode
 first; `OPENSKY_GEMINI_FIRST=0` respects `OPENSKY_PROVIDERS` order as-is.
 The brain must return a JSON step plan; the same SafetyGate applies no
 matter what the model asks for.
@@ -244,7 +257,7 @@ Needs a vision brain: `GEMINI_API_KEY` in `.env` (Gemini Flash vision
 first, fastest), OpenCode CLI free model (fallback, screenshot attached
 via `-f`; model must support images), `OPENROUTER_API_KEY` (vision model,
 `OPENSKY_OPENROUTER_VISION_MODEL`), or `OPENAI_API_KEY`.
-Mock brain has no vision and says so.
+No configured brain = no vision, and opensky says so (live-only).
 
 Hands backends, in priority order:
 1. **cua-driver MCP**: set `OPENSKY_CUA_MCP` to a server name from
@@ -288,23 +301,51 @@ brain round-trip; measure yours with `status` → `last brain ms`):
 | Batched actions (up to 4) | 1 brain call per batch | e.g. click → type → Enter, one diff proof at the end |
 | Adaptive settle | ~40–200 ms typical | Polls diff until screen changes; was a fixed 450 ms sleep |
 
-Local overhead is tiny (`npm run bench`, mock providers): planner
+Local overhead is tiny (`npm run bench`, test doubles in tests only): planner
 ~0.01 ms, frame diff ~0.15 ms, plan-cache hit ~0.1 ms, batch-of-3 loop
 ~43 ms with adaptive settle vs ~470 ms with the old fixed settle.
 This is **not** Skydive-speed yet: Skydive streams live video+voice
 into its model continuously. opensky's remaining gap is brain
 round-trip per step/batch, not local code.
 
-Speed knobs (`.env`): `OPENSKY_CAPTURE_WIDTH=960`,
-`OPENSKY_JPEG_QUALITY=0.6`, `OPENSKY_MOTION_THRESHOLD=0.002`,
+Speed knobs (`.env`): `OPENSKY_CAPTURE_WIDTH` (blank = 960 normal /
+768 ultra), `OPENSKY_JPEG_QUALITY` (blank = 0.6 / 0.5 ultra),
+`OPENSKY_MOTION_THRESHOLD=0.002`,
 `OPENSKY_CROP_TO_CHANGE=1` (send only changed region, coords remapped),
-`OPENSKY_CU_BATCH=4`, `OPENSKY_CU_SETTLE_MS=900` (adaptive budget),
-`OPENSKY_PLAN_CACHE=1`, `OPENSKY_PROVIDER_RACE=1` (first provider wins;
-burns quota on every racer), `OPENSKY_OPENCODE_SERVE=auto|off`,
+`OPENSKY_CU_BATCH` (blank = 4 / 8 ultra), `OPENSKY_CU_SETTLE_MS=900`
+(adaptive budget), `OPENSKY_PLAN_CACHE=1`, `OPENSKY_PROVIDER_RACE=1`
+(first provider wins; burns quota on every racer),
+`OPENSKY_OPENCODE_SERVE=auto|off`,
 `OPENSKY_OPENCODE_SERVER=http://127.0.0.1:4096` (external server),
 `OPENSKY_GEMINI_LIVE=1`, `OPENSKY_GEMINI_LIVE_MODEL=<live model>`,
 `OPENSKY_GEMINI_FAST_MODEL=gemini-2.5-flash`. Dashboard in the pill
-shows stream fps/age plus last brain/step ms.
+shows stream fps/age, ultra on/off, and measured brain p50/p95.
+
+### Ultra-low-latency mode (v1.0)
+
+`OPENSKY_ULTRA=1` is the **default when `GEMINI_API_KEY` is present**
+(`OPENSKY_ULTRA=0` turns it off; `=1` forces it on without a key for
+the local cuts only). Ultra reduces **local overhead and frame size**:
+768px frames at JPEG q0.5, adaptive stream fps (motion-based 4–12,
+decaying on a static screen), up to 8 predictable actions per brain
+call, Gemini Live preferred for vision once its WebSocket is warm,
+predictive next-action prefetch (the next decision is requested while
+the current batch executes, then validated against a fresh screenshot
+— divergence, takeover, terminal or send/delete/pay-flavoured
+predictions are discarded and decided fresh; approval still applies
+per action; a discarded prediction costs one extra brain call, so
+`OPENSKY_ULTRA_PREFETCH=0` trades latency for quota), local reflex clicks for safe obstruction patterns
+(cookie reject/dismiss, close dialog, skip ad, wizard next/continue
+via accessibility/OCR labels — never send/delete/pay, diff-verified),
+and startup warm-up (Gemini Live connect + keep-alive, OpenCode serve
+reuse). Explicit env (`OPENSKY_CAPTURE_WIDTH`, `OPENSKY_JPEG_QUALITY`,
+`OPENSKY_STREAM_FPS`, `OPENSKY_CU_BATCH`, `OPENSKY_GEMINI_LIVE=0`,
+`OPENSKY_ULTRA_PREFETCH/REFLEX/WARMUP=0`) always wins over ultra
+defaults. **Honest limit:** the model round-trip floor remains —
+network + model time per decision is the dominant cost and ultra
+cannot remove it; it is not magic. `status` and the pill dashboard
+show brain latency p50/p95 from real measured calls only (`unknown`
+until a brain call has actually run, live-only).
 
 ## Skydive parity (v0.6)
 
@@ -429,16 +470,40 @@ vs sampled frames + per-step decisions, signed/notarised binaries,
 bundled wake-word/voice models, and external tools (tesseract, Ollama,
 agent-browser, cua-driver) needing install.
 
-## Final polish (v0.9)
+## Release candidate (v1.0.0)
 
-- **Beautiful pill:** Dynamic Island style floating pill — glassmorphism
-  blur, spring expand/collapse, gradient-glow listening (pink/violet) /
-  working (cyan/blue) / approval (amber) states, animated waveform,
-  minimal idle pill (glowing dot + opensky + mic), elegant glass panel
-  with rounded cards, clean typography, subtle shadows, dark/light
-  auto via `prefers-color-scheme`. Every function, ARIA label, keyboard
-  path (Enter/Space pill, Ctrl+K / `/`, Esc stop), and reduced-motion
-  support kept. Static preview: `docs/pill-preview.html`.
+- **Minimal pill:** matte black (dark) / white (light), one small
+  status dot, clean text, thin border, subtle shadow, one accent
+  colour, calm animations, neutral expanded panel. (The v0.9 pill was
+  judged overdone and replaced; every function, ARIA label, keyboard
+  path and reduced-motion support is kept.)
+- **Live only:** `OPENSKY_LIVE_ONLY=1` by default. Dashboard, history
+  and status show real detected state only — honest empty states, no
+  invented metrics. Mock planner only behind `OPENSKY_ALLOW_MOCK=1`
+  for development/tests.
+- **First-run setup (🚀):** real dependency checklist with install-hint
+  copy buttons, per-OS portal/permission guide, readiness score, and a
+  **Run self-test** button.
+- **Error recovery:** plain-language error card + fix hint + **Retry**
+  (re-runs your last task).
+- **Risky preview:** send/delete/pay/close get a ghost marker + confirm
+  card before anything runs, via the existing approval flow.
+- **History (🕘), settings export/import** (secrets stripped),
+  **autostart toggle**, **shortcuts help** (`?` key), **performance
+  budget line** (real fps / brain ms / memory, ok/warn), and a complete
+  **tray menu** (show/hide, stream, self-test, setup, history,
+  settings, shortcuts, check updates, stop, quit).
+
+Honest parity estimate: **~92%** of the Skydive feature surface in code
+(unchanged from v0.9 — v1.0 is polish + honesty, not new capability
+claims). Still unproven on real hardware: pill GUI/mic/portal
+capture/stream/Live/hands on Linux+Windows, real vision accuracy and
+misclick rate in real apps, signed/notarised binaries, bundled
+wake-word/voice models, and model-native continuous video+voice
+reasoning vs sampled frames + per-step decisions. That is why this is a
+release candidate, not a claim of finished parity.
+
+## Final polish (v0.9)
 - **Simulated Skydive scenarios:** `tests/v09-scenarios.js` drives the
   real planner → tools → computer-use → safety path with a scripted
   vision brain + recording hands: edit video + WhatsApp draft + YouTube
@@ -449,7 +514,7 @@ agent-browser, cua-driver) needing install.
 - **Reliability:** retry with exponential backoff + jitter on transient
   5xx/network (never 429 — cooldown/failover handles that), per-provider
   circuit breakers (fail fast, half-open probe), timeouts, health
-  registry. A flaky brain degrades to the next provider/mock honestly.
+  registry. A flaky brain degrades to the next configured provider honestly (live-only since v1.0).
 - **`selftest`:** say `selftest` / `health check` in the pill or run
   `npm run selftest`. Every subsystem reported ok/warn/fail (planner,
   safety gate, injection guard, vision, file jail, brain chain,
@@ -534,7 +599,15 @@ src/agent/security.js  Prompt-injection guard (scan/fence/redact/plan audit)
 src/agent/reliability.js Retry/backoff, circuit breakers, timeout, health registry
 src/agent/performance.js Startup marks, idle-CPU guard, memory cap/eviction
 src/agent/selftest.js  `selftest` subsystem report (ok/warn/fail)
+src/agent/firstrun.js  First-run dependency/readiness checks (v1.0)
+src/agent/errors.js    Plain-language error explanations (v1.0)
+src/agent/history.js   Real session history store (v1.0)
+src/agent/backup.js    Settings export/import, secrets stripped (v1.0)
+src/agent/preview.js   Risky-action (send/delete/pay/close) preview (v1.0)
+src/agent/autostart.js Start-at-login per OS (v1.0)
 src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
+src/agent/ultra.js     Ultra-low-latency config (default with GEMINI_API_KEY), adaptive fps, p50/p95, prefetch slot, warm-up
+src/agent/reflex.js    Local reflex clicks for safe patterns (cookie/close/skip-ad/next), risky refusal, diff proof
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
 src/agent/vision.js    norm1000 mapping, frame cache, visual diff, action parsing
@@ -552,8 +625,8 @@ src/agent/config.js    .env loader (shell env wins)
 src/agent/audit.js     Append-only audit log (logs/audit.log, gitignored)
 src/adapters/index.js  Cua / agent-browser / agent-reach CLIs + MCP client
 src/voice/sidecar.js   Whisper/Kokoro/Piper detection + invocation
-scripts/               bench.js (mock latency bench), check-voice.sh / .ps1
-tests/                 Syntax + smoke + Windows + v0.4-v0.9 + simulated Skydive scenarios (mocked)
+scripts/               bench.js (local-overhead latency bench), check-voice.sh / .ps1
+tests/                 Syntax + smoke + Windows + v0.4-v1.0 + simulated Skydive scenarios (test doubles, tests only)
 build/icon.png         App/tray/packaging icon (electron-builder derives .ico)
 ```
 Loop: **plan → SafetyGate → tool → proof verification → honest summary →
@@ -571,9 +644,9 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands + OpenCode + v0.5-v0.9 + scenarios (mocked)
+                # + Windows parity + vision/hands + OpenCode + v0.5-v1.0 + scenarios (test doubles)
 npm run selftest # subsystem ok/warn/fail report (no network/capture)
-npm run bench   # mock-provider latency table (local overhead)
+npm run bench   # local-overhead latency table (test doubles, tests only)
 ```
 
 ## Roadmap

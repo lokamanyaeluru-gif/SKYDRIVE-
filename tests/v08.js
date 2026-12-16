@@ -117,7 +117,7 @@ const providers=require('../src/agent/providers'); const safety=require('../src/
   assert.ok(r.ok&&r.hit.normX===140,r.message);
   // package + pill a11y
   const pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
-  assert.strictEqual(pkg.version,'0.9.0');
+  assert.strictEqual(pkg.version,'1.0.0');
   const html=fs.readFileSync(path.join(__dirname,'..','src/renderer/index.html'),'utf8');
   for(const s of ['role="button"','aria-label="opensky agent','aria-expanded','role="alertdialog"','aria-label="Hold to talk"'])
     assert.ok(html.includes(s),'html missing '+s);

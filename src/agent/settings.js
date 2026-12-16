@@ -15,7 +15,11 @@ const SENSITIVE_ACTIONS = new Set(['send', 'delete', 'pay', 'shell', 'open_app',
   'read_file', 'write_file', 'list_files', 'search_files', 'computer_use',
   'browser_act', 'observe_screen', 'teach_at', 'app_skill', 'teach_sequence',
   'find_file', 'app_api', 'undo_last']);
-const READ_ONLY = ['status', 'chat', 'recall', 'list_displays', 'watch_status'];
+const READ_ONLY = ['status', 'chat', 'recall', 'list_displays', 'watch_status',
+  'firstrun_check', 'history_search', 'autostart_status', 'performance_budget'];
+// Backup/autostart changes always ask, in every mode (v1.0 SafetyGate).
+const ALWAYS_ASK_ACTIONS = ['export_settings', 'import_settings',
+  'autostart_set', 'history_clear'];
 
 const DEFAULT_SETTINGS = Object.freeze({
   provider: 'auto',          // 'auto' = first configured provider wins
@@ -252,6 +256,8 @@ function permissionFor(step, settings) {
 
   const gated = classifyAction(step);
   if (gated) return { decision: 'ask', reason: 'always-ask:' + gated };
+  if (ALWAYS_ASK_ACTIONS.includes(action))
+    return { decision: 'ask', reason: 'always-ask:' + action };
 
   const allowed = apps.length && appMatches(allowApps, apps);
   if (allowed) return { decision: 'allow', reason: 'app-allowed:' + allowed };
@@ -303,7 +309,7 @@ function completeOnboarding(root, patch) {
 }
 
 module.exports = {
-  DEFAULT_SETTINGS, PROFILES, APPROVAL_MODES, ALWAYS_ASK,
+  DEFAULT_SETTINGS, PROFILES, APPROVAL_MODES, ALWAYS_ASK, ALWAYS_ASK_ACTIONS,
   validateSettings, loadSettings, saveSettings, settingsPath,
   permissionFor, classifyAction, onboardingSteps, completeOnboarding,
 };

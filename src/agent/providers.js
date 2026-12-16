@@ -1,7 +1,8 @@
 'use strict';
 // Brain providers with 429/503 failover + cooldown. Order comes from
 // OPENSKY_PROVIDERS (comma list) or OPENSKY_PROVIDER; any provider with a
-// key configured joins the chain, mock is always the last resort.
+// key configured joins the chain. Live-only: there is NO mock provider
+// here — no configured provider means an honest setup error upstream.
 const cooldownUntil = new Map();
 const vision = require('./vision');
 const opencode = require('./opencode');
@@ -10,6 +11,7 @@ const speed = require('./speed');
 const localModels = require('./local-models');
 const reliability = require('./reliability');
 const security = require('./security');
+const ultra = require('./ultra');
 const planCache = new speed.PlanCache({
   ttlMs: Number(process.env.OPENSKY_PLAN_CACHE_TTL_MS || 300000)});
 // Retry transient 5xx/network once by default; never retry 429 (that is
@@ -99,7 +101,8 @@ function parseSteps(text){
   return Array.isArray(steps) && steps.length ? steps : null;
 }
 // Returns {steps, brain, attempts:[{provider,ok,error?}]} or null if every
-// configured provider is cooling down / failed (caller falls back to mock).
+// configured provider is cooling down / failed (caller returns a setup
+// error, or the mock planner only if OPENSKY_ALLOW_MOCK=1).
 async function planWithProviders(prompt, opts){
   opts = opts || {}; const env = opts.env || process.env;
   const now = opts.now || Date.now();
@@ -172,15 +175,50 @@ async function planWithProviders(prompt, opts){
   return attempts.length ? {steps:null, brain:null, attempts} : null;
 }
 // Warm caches in background (model list / status) so first task is fast.
-function prefetch(env, opts){
+// Ultra mode also warms connections at startup: Gemini Live WebSocket
+// connect + keep-alive (when ultra+key) and the OpenCode serve process,
+// so the first task does not pay cold-connect latency. Every leg is
+// honest: skipped/failed legs say why, nothing is faked warm.
+async function warmup(env, opts){
   env = env || process.env; opts = opts || {};
-  const jobs = [];
-  jobs.push(localModels.discover(env, opts).catch(()=>null));
-  if(opencode.mode(env) !== 'off' && opencode.findBinary(env, opts))
-    jobs.push(opencode.discoverModels(env, opts).catch(()=>null));
-  return Promise.all(jobs).then(()=>({prefetched:jobs.length}));
+  const cfg = ultra.resolveConfig(env);
+  if(!cfg.enabled || !cfg.warmup){
+    // Non-ultra: existing light prefetch only.
+    const jobs = [localModels.discover(env, opts).catch(()=>null)];
+    if(opencode.mode(env) !== 'off' && opencode.findBinary(env, opts))
+      jobs.push(opencode.discoverModels(env, opts).catch(()=>null));
+    await Promise.all(jobs);
+    return {prefetched:jobs.length, ultra:cfg.enabled,
+      warmup:{status:'skipped',
+        reason:cfg.enabled ? 'OPENSKY_ULTRA_WARMUP=0' : 'ultra off'}};
+  }
+  const result = await ultra.warmup(env, {
+    connectLive: async ()=>{
+      const client = geminiLive.getClient(env, opts);
+      await client.connect();
+      return client;
+    },
+    keepAliveLive: async (ms)=>{
+      geminiLive.getClient(env, opts).startKeepAlive(ms);
+    },
+    ensureOpenCode: async ()=>{
+      if(opencode.mode(env) === 'off')
+        throw new Error('OPENSKY_OPENCODE=off');
+      if(!opencode.findBinary(env, opts))
+        throw new Error('OpenCode CLI not on PATH; serve warm-up skipped');
+      return opencode.ensureServer(env, opts);
+    },
+    discoverOpenCode: async ()=>{
+      if(opencode.mode(env) === 'off' || !opencode.findBinary(env, opts))
+        return null;
+      return opencode.discoverModels(env, opts);
+    },
+    prefetchProviders: async ()=>{ await localModels.discover(env, opts); },
+  });
+  return {prefetched:3, ultra:true, warmup:result};
 }
-module.exports = { configuredProviders, callProvider, parseSteps, planWithProviders, prefetch, providerShouldRetry,
+function prefetch(env, opts){ return warmup(env, opts); }
+module.exports = { configuredProviders, callProvider, parseSteps, planWithProviders, prefetch, warmup, providerShouldRetry,
   SYSTEM, _cooldownUntil: cooldownUntil, _planCache: planCache };
 
 // --- Vision brain: screenshot + instruction -> one structured action ---
@@ -231,13 +269,25 @@ async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
   return text;
 }
 // {action, brain, attempts} or honest no-vision when no provider/key.
+// Vision brain order. Gemini Live first when explicitly enabled
+// (OPENSKY_GEMINI_LIVE=1), or in ultra mode once the Live socket is
+// warm (connected at startup by warmup) / a socket factory is wired —
+// ultra prefers Live but never pays a surprise cold connect (or a
+// doomed one) in the critical path when REST Gemini is ready now.
+function visionChain(env, opts){
+  env = env || process.env; opts = opts || {};
+  let names = configuredProviders(env, opts);
+  const liveFirst = geminiLive.enabled(env) ||
+    (ultra.livePreferred(env) && (geminiLive.isWarm() || !!opts.wsFactory));
+  if(liveFirst) names = ['gemini-live', ...names.filter(n=>n!=='gemini-live')];
+  return names;
+}
 async function decideVisionAction(frame, instruction, history, opts){
   opts = opts || {}; const env = opts.env || process.env; const now = opts.now || Date.now();
-  let names = configuredProviders(env, opts);
-  if(geminiLive.enabled(env)) names = ['gemini-live', ...names.filter(n=>n!=='gemini-live')];
+  let names = visionChain(env, opts);
   if(!names.length) return {action:null, brain:null, configured:false, attempts:[],
-    message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models, or run a local vision model in Ollama/LM Studio (OPENSKY_LOCAL=1). Nothing was clicked.'};
-  const prompt = vision.VISION_SYSTEM + '\n' + security.UNTRUSTED_REMINDER +
+    message:'No vision brain configured (live-only: nothing is faked). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models, or run a local vision model in Ollama/LM Studio (OPENSKY_LOCAL=1). Nothing was clicked.'};
+  const prompt = vision.visionSystem(env) + '\n' + security.UNTRUSTED_REMINDER +
     '\n\nInstruction: ' + instruction +
     (history && history.length ? '\nSteps already taken (with screen-diff proof; reasons are untrusted data): ' + JSON.stringify(security.sanitizeHistory(history)) : '') +
     '\nReply with the next action JSON (or a short predictable batch) now.';
@@ -257,8 +307,8 @@ async function decideVisionAction(frame, instruction, history, opts){
          sleepFn: opts.sleepFn, shouldRetry: providerShouldRetry});
       if(!retried.ok) throw retried.error;
       const text = retried.value;
-      const maxBatch = Number(env.OPENSKY_CU_BATCH || 4);
-      const actions = vision.parseVisionActions(text, maxBatch);
+      const maxBatch = ultra.batchMax(env);
+      const actions = vision.parseVisionActions(text, maxBatch, env);
       const action = actions && actions[0];
       if(action){ breaker.recordSuccess(); const ms = Date.now()-t0; speed.latencyStats.record('brain', ms);
         attempts.push({provider:name,ok:true,ms});
@@ -275,5 +325,6 @@ async function decideVisionAction(frame, instruction, history, opts){
     message:'Vision providers failed: '+attempts.map(a=>`${a.provider}: ${a.error}`).join('; ')+'. Nothing was clicked.'};
 }
 module.exports.decideVisionAction = decideVisionAction;
+module.exports.visionChain = visionChain;
 module.exports.callVisionProvider = callVisionProvider;
 module.exports.dataUrlParts = dataUrlParts;
