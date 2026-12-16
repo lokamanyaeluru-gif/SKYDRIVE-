@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer, session } = require('electron');
 const fs = require('fs'); const path = require('path');
 const planner = require('./agent/planner');
+const providers = require('./agent/providers');
 const tools = require('./agent/tools');
 const safety = require('./agent/safety');
 const { audit } = require('./agent/audit');
@@ -184,7 +185,7 @@ ipcMain.handle('opensky:observe_screen', async ()=>{
 ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
   return {...r, queue: queue.size, working: safety.isWorking(),
-    dashboard:{stream:streamCache.stats(), latency:latency.last(),
+    dashboard:{stream:streamCache.stats(), latency:latency.last(), brain:providers.configuredProviders(), opencode:r.opencode||null,
       working:safety.isWorking(), queue:queue.size}};
 });
 // Live screen stream: renderer getDisplayMedia video track -> sampled

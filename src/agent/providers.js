@@ -4,20 +4,39 @@
 // key configured joins the chain, mock is always the last resort.
 const cooldownUntil = new Map();
 const vision = require('./vision');
-function configuredProviders(env){
-  env = env || process.env;
+const opencode = require('./opencode');
+function configuredProviders(env, opts){
+  env = env || process.env; opts = opts || {};
   const wanted = (env.OPENSKY_PROVIDERS || env.OPENSKY_PROVIDER || '')
     .split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
   const all = [];
   if(env.GEMINI_API_KEY) all.push('gemini');
   if(env.OPENROUTER_API_KEY) all.push('openrouter');
   if(env.OPENAI_API_KEY) all.push('openai-compatible');
+  // OpenCode CLI free models: explicit OPENSKY_PROVIDER=opencode, or
+  // OPENSKY_OPENCODE=on, or auto (default) when the binary is present and
+  // no Gemini/OpenRouter key is configured — then it is preferred first.
+  const ocMode = opencode.mode(env);
+  let ocIncluded = false, ocFirst = false;
+  if(ocMode !== 'off'){
+    if(wanted.includes('opencode')) ocIncluded = true;
+    else if(ocMode === 'on') ocIncluded = true;
+    else if(opencode.findBinary(env, opts) && !env.GEMINI_API_KEY && !env.OPENROUTER_API_KEY &&
+            !wanted.some(w=>all.includes(w))){ ocIncluded = true; ocFirst = true; }
+  }
+  if(ocIncluded) all.push('opencode');
   const ordered = [...wanted.filter(p=>all.includes(p)), ...all.filter(p=>!wanted.includes(p))];
+  if(ocFirst){
+    const i = ordered.indexOf('opencode');
+    if(i > 0){ ordered.splice(i,1); ordered.unshift('opencode'); }
+  }
   return ordered;
 }
 const SYSTEM = 'You are opensky, a desktop agent. Reply ONLY with a JSON array of steps. Each step: {"action":"chat|open_url|open_app|list_files|read_file|write_file|search_files|shell|remember|recall|research|youtube_search|browser_act|computer_use|observe_screen|teach|teach_at|status|send|delete|pay","label":"short","risk":"low|medium|high","parallel":false, plus fields like url/app/path/content/command/text/query/instruction}. Mark send/delete/pay/shell/write_file as high risk. Only mark parallel:true for independent steps that do not share the screen. Never claim a step already happened.';
-async function callProvider(name, prompt, env, fetchFn){
-  env = env || process.env; fetchFn = fetchFn || fetch;
+async function callProvider(name, prompt, env, fetchFn, opts){
+  env = env || process.env; fetchFn = fetchFn || fetch; opts = opts || {};
+  if(name==='opencode')
+    return opencode.callText(SYSTEM+'\n\nDo not use tools or edit files. Reply only with the JSON step array.\n\nTask: '+prompt, env, opts);
   if(name==='gemini'){
     const models = (env.OPENSKY_GEMINI_MODELS || env.OPENSKY_MODEL || 'gemini-2.5-flash')
       .split(',').map(s=>s.trim()).filter(Boolean);
@@ -61,10 +80,10 @@ async function planWithProviders(prompt, opts){
   opts = opts || {}; const env = opts.env || process.env;
   const now = opts.now || Date.now();
   const attempts = [];
-  for(const name of configuredProviders(env)){
+  for(const name of configuredProviders(env, opts)){
     if((cooldownUntil.get(name)||0) > now){ attempts.push({provider:name, ok:false, error:'cooling down after 429/503'}); continue; }
     try{
-      const text = await callProvider(name, prompt, env, opts.fetchFn);
+      const text = await callProvider(name, prompt, env, opts.fetchFn, opts);
       const steps = parseSteps(text);
       if(steps){ attempts.push({provider:name, ok:true}); return {steps, brain:name, attempts}; }
       attempts.push({provider:name, ok:false, error:'unparseable plan'});
@@ -83,8 +102,10 @@ function dataUrlParts(dataUrl){
   const m = String(dataUrl||'').match(/^data:([^;]+);base64,(.+)$/);
   return m ? {mime:m[1], base64:m[2]} : null;
 }
-async function callVisionProvider(name, frame, prompt, env, fetchFn){
-  env = env || process.env; fetchFn = fetchFn || fetch;
+async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
+  env = env || process.env; fetchFn = fetchFn || fetch; opts = opts || {};
+  if(name==='opencode')
+    return opencode.callVision(frame, prompt+'\nDo not use tools or edit files. Reply only with the action JSON for the attached screenshot.', env, opts);
   const parts = dataUrlParts(frame && frame.dataUrl);
   if(!parts) throw new Error('No screenshot data URL to send to vision provider');
   if(name==='gemini'){
@@ -124,9 +145,9 @@ async function callVisionProvider(name, frame, prompt, env, fetchFn){
 // {action, brain, attempts} or honest no-vision when no provider/key.
 async function decideVisionAction(frame, instruction, history, opts){
   opts = opts || {}; const env = opts.env || process.env; const now = opts.now || Date.now();
-  const names = configuredProviders(env);
+  const names = configuredProviders(env, opts);
   if(!names.length) return {action:null, brain:null, configured:false, attempts:[],
-    message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY with a vision model. Nothing was clicked.'};
+    message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models (OPENSKY_PROVIDER=opencode). Nothing was clicked.'};
   const prompt = vision.VISION_SYSTEM + '\n\nInstruction: ' + instruction +
     (history && history.length ? '\nSteps already taken (with screen-diff proof): ' + JSON.stringify(history.slice(-8)) : '') +
     '\nReply with the single next action JSON now.';
@@ -134,7 +155,7 @@ async function decideVisionAction(frame, instruction, history, opts){
   for(const name of names){
     if((cooldownUntil.get(name)||0) > now){ attempts.push({provider:name,ok:false,error:'cooling down after 429/503'}); continue; }
     try{
-      const text = await callVisionProvider(name, frame, prompt, env, opts.fetchFn);
+      const text = await callVisionProvider(name, frame, prompt, env, opts.fetchFn, opts);
       const action = vision.parseVisionAction(text);
       if(action){ attempts.push({provider:name,ok:true}); return {action, brain:name, attempts}; }
       attempts.push({provider:name,ok:false,error:'unparseable vision action: '+String(text).slice(0,200)});

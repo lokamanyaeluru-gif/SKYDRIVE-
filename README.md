@@ -8,7 +8,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 (games / college / editing). MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.4.0).
+> **Honest status:** this is the cross-platform Electron build (v0.4.1).
 > It is **not** OpenAI Skydive, and it is **not** Lokamanya's far-ahead
 > laptop build (`~/projects/opensky`: Quickshell Dynamic Island, silent
 > Deepgram/Groq STT, live vision, cua-driver MCP, swarm). This repo is the
@@ -35,7 +35,7 @@ Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 | Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
 | Voice | ✅ Push-to-talk Web Speech STT, interim transcript with **speculative pre-plan (never executed; final only)**, WebAudio VAD silence detection, **barge-in** (speech stops TTS/agent), latency STT→plan→action in audit/status, **silent by default**; Whisper/Kokoro/Piper sidecar interface |
-| Brain | ✅ Gemini / OpenRouter / OpenAI-compatible with 429/503 failover + cooldown; mock offline planner with no key |
+| Brain | ✅ **OpenCode CLI free models** (auto when `opencode` on PATH + no Gemini/OpenRouter key; free-only by default, daily-limit rotation) / Gemini / OpenRouter / OpenAI-compatible with 429/503 failover + cooldown; mock offline planner with no key |
 | Memory | ✅ Markdown memory (`memory/MEMORY.md`), remember/recall |
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
 | Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
@@ -116,8 +116,39 @@ With no key, the **mock planner** handles `open https://…`, `open terminal`,
 (`research gta 6 in the meantime remember …`), and routes send/delete/pay
 to the approval gate.
 
-Real brain: copy `.env.example` to `.env` (never commit `.env`) and set a
-key. Providers fail over in `OPENSKY_PROVIDERS` order on 429/503 with a
+Real brain, free first — **OpenCode CLI free models** (v0.4.1). Install
+OpenCode, sign in once inside it, and opensky auto-uses its free models
+when no Gemini/OpenRouter key is set:
+```bash
+# Omarchy/Linux
+curl -fsSL https://opencode.ai/v2/install | bash   # or: npm i -g @opencode/cli
+opencode            # then type /connect and sign in to OpenCode Console
+opencode models --verbose   # free models = cost 0 / IDs ending -free
+npm start           # `status` shows binary, free count, selected model
+```
+```powershell
+# Windows (WSL recommended for OpenCode; or scoop/choco install opencode)
+npm.cmd install; npm.cmd start
+```
+How it behaves: `OPENSKY_OPENCODE=auto|on|off` (default `auto`),
+`OPENSKY_PROVIDER=opencode` forces it first, `OPENSKY_OPENCODE_MODEL=
+provider/model` forces one model, and `OPENSKY_OPENCODE_FREE_ONLY=1`
+(default) means opensky **refuses paid/unknown models — never silently
+paid**. On a free model's daily/rate limit it cools that model down and
+rotates to the next free one, then fails over to Gemini/OpenRouter/mock.
+Vision attaches the screenshot as a temp file (`opencode run -f frame.png
+--model <free>`), deleted right after; if the free model cannot see
+images it fails over honestly. The CLI runs with cwd = the opensky
+workspace jail. opensky never sees/stores your OpenCode credentials —
+sign-in lives in OpenCode (`OPENCODE_API_KEY` in your shell is only
+passed through to the child process).
+⚠️ **Free-model privacy/limits:** free models rotate, have daily limits,
+may require Console sign-in (a signed-out provider may not even appear
+in `opencode models`), and prompts sent to free models may be used for
+training — do not send secrets, passwords, or private files through them.
+
+Or copy `.env.example` to `.env` (never commit `.env`) and set a key.
+Providers fail over in `OPENSKY_PROVIDERS` order on 429/503 with a
 cooldown, then fall back to mock — the task never dead-ends:
 ```bash
 cp .env.example .env
@@ -170,8 +201,10 @@ Try: `what is on my screen` (approval → capture metadata),
 `teach me where the Export button is`, `click Export in the app`
 (approval → up to `OPENSKY_CU_MAX_STEPS`, default 12, gestures).
 
-Needs a vision key in `.env`: `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
-(vision model, `OPENSKY_OPENROUTER_VISION_MODEL`), or `OPENAI_API_KEY`.
+Needs a vision brain: OpenCode CLI free model (above, screenshot attached
+via `-f`; model must support images), or a vision key in `.env`:
+`GEMINI_API_KEY`, `OPENROUTER_API_KEY` (vision model,
+`OPENSKY_OPENROUTER_VISION_MODEL`), or `OPENAI_API_KEY`.
 Mock brain has no vision and says so.
 
 Hands backends, in priority order:
@@ -225,7 +258,8 @@ src/main.js            Electron: pill, IPC, FIFO queue, takeover watch, overlay
 src/preload.js         Safe bridge (contextIsolation, no node in renderer)
 src/renderer/          Pill + chat, push-to-talk, approval modal, teach overlay
 src/agent/planner.js   Mock planner (chained/parallel) + provider dispatch
-src/agent/providers.js Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
+src/agent/providers.js OpenCode/Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
+src/agent/opencode.js  OpenCode CLI free models: discovery, free-only, rotation, vision -f
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
 src/agent/vision.js    norm1000 mapping, frame cache, visual diff, action parsing
@@ -262,7 +296,7 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands (mocked capture/backend/provider)
+                # + Windows parity + vision/hands + OpenCode free models (fake binary)
 ```
 
 ## Roadmap

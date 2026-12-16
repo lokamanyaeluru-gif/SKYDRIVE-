@@ -1,5 +1,5 @@
 'use strict';
-// Planner: real providers first (Gemini / OpenRouter / OpenAI-compatible,
+// Planner: real providers first (OpenCode CLI free models / Gemini / OpenRouter / OpenAI-compatible,
 // 429/503 failover in providers.js), mock planner as offline last resort so
 // opensky always runs with no key. Mock understands chained tasks:
 // "open X and then list files", "in the meantime research Y" (parallel).
@@ -48,7 +48,7 @@ function mockOne(p){
       risk:'high', label:'Computer-use task'};
   }
   return {action:'chat', risk:'low', label:'Reply',
-    text:`(mock brain, no API key) I heard: "${p}". Try: "open https://example.com", "list files", "remember ...", "teach me layer masks", "status", or set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY for a real brain.`};
+    text:`(mock brain, no API key) I heard: "${p}". Try: "open https://example.com", "list files", "remember ...", "teach me layer masks", "status", or install OpenCode CLI (/connect for free models) or set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY for a real brain.`};
 }
 function mockPlan(prompt){
   const p = String(prompt||'').trim();

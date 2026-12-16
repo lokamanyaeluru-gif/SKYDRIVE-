@@ -6,6 +6,7 @@ const voice = require('../voice/sidecar');
 const hands = require('./hands');
 const vision = require('./vision');
 const providers = require('./providers');
+const opencode = require('./opencode');
 const { runComputerUse } = require('./computer-use');
 const skills = require('./skills');
 const connectors = require('./connectors');
@@ -153,9 +154,12 @@ async function execute(step, ctx){
     case 'status': {
       const s = await adapters.statusAll();
       const hb = hands.backendStatus(ctx);
-      const vb = providers.configuredProviders(ctx.env);
-      return {ok:true, proof:'status-check', message: s.message + '\n' + hb.message +
-        '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY)') +
+      const vb = providers.configuredProviders(ctx.env, ctx);
+      const oc = await opencode.status(ctx.env, ctx);
+      return {ok:true, proof:'status-check', brain:vb, opencode:oc, message: s.message + '\n' + hb.message +
+        '\nbrain: ' + (vb.length ? vb.join(', ') : 'mock (no key, no OpenCode CLI free model)') +
+        '\n' + oc.message +
+        '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY or install OpenCode CLI)') +
         '\nscreen capture: ' + (typeof ctx.observe==='function' ? 'wired (Electron desktopCapturer)' : 'not wired in this context') +
         '\nconnectors:\n' + connectors.connectorStatus(ctx.env) +
         '\nscreen stream: ' + (ctx.streamStats ? JSON.stringify(ctx.streamStats()) : 'not active (start it in the pill)') +
