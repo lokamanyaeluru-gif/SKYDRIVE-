@@ -1,0 +1,27 @@
+'use strict';
+// SafetyGate + human takeover. Send/delete/pay/shell/app/file-write (and
+// medium/high risk generally) need explicit human approval. Takeover:
+// Stop button, Esc, global shortcut, or mouse/keyboard activity while
+// working sets the abort flag checked between steps; pending approvals die.
+const APPROVAL_ACTIONS = new Set(['send','delete','pay','shell','open_app','read_file','write_file','list_files','search_files','computer_use','browser_act']);
+let aborted = false, takeoverReason = null, working = false;
+function requestStop(reason){ aborted = true; takeoverReason = reason || 'stop'; }
+function takeover(reason){ if(working) requestStop(reason || 'human takeover'); return aborted; }
+function clearStop(){ aborted = false; takeoverReason = null; }
+function isAborted(){ return aborted; }
+function stopReason(){ return takeoverReason; }
+function setWorking(v){ working = !!v; }
+function isWorking(){ return working; }
+function needsApproval(step){
+  if(!step) return false;
+  if(step.risk === 'high' || step.risk === 'medium') return true;
+  return APPROVAL_ACTIONS.has(step.action);
+}
+function classify(text){
+  const t = String(text||'').toLowerCase();
+  if(/\b(send|message|email|post|publish)\b/.test(t)) return 'send';
+  if(/\b(delete|remove|trash|erase)\b/.test(t)) return 'delete';
+  if(/\b(pay|buy|purchase|checkout|transfer money)\b/.test(t)) return 'pay';
+  return null;
+}
+module.exports = { needsApproval, classify, requestStop, takeover, clearStop, isAborted, stopReason, setWorking, isWorking, APPROVAL_ACTIONS };

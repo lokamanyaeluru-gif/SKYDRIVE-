@@ -1,0 +1,56 @@
+'use strict';
+// Planner: real providers first (Gemini / OpenRouter / OpenAI-compatible,
+// 429/503 failover in providers.js), mock planner as offline last resort so
+// opensky always runs with no key. Mock understands chained tasks:
+// "open X and then list files", "in the meantime research Y" (parallel).
+const safety = require('./safety');
+const providers = require('./providers');
+
+function mockOne(p){
+  const low = p.toLowerCase(); let m;
+  const danger = safety.classify(p);
+  if(danger) return {action:danger, risk:'high', text:p, label:`${danger}: ${p}`};
+  if(m = p.match(/open\s+(https?:\/\/\S+)/i)) return {action:'open_url', url:m[1], risk:'low', label:`Open ${m[1]}`};
+  if(m = low.match(/open\s+(google chrome|microsoft edge|visual studio code|vs code|file explorer|windows terminal|task manager|control panel|windows settings|notepad|calculator|calc|explorer|terminal|files|browser|chrome|edge|code|opencode|vscode|powershell|settings|paint|cmd)\b/))
+    return {action:'open_app', app:m[1], risk:'medium', label:`Open ${m[1]}`};
+  if(/^(status|what can you do|check (your )?tools|are you online)\b/.test(low))
+    return {action:'status', risk:'low', label:'Check tool status'};
+  if(/list (my )?files|show (my )?files/.test(low)) return {action:'list_files', path:'.', risk:'medium', label:'List workspace files'};
+  if(m = p.match(/(?:find|search for) (?:file\s+)?([\w.\-]+)/i) && /file/.test(low))
+    return {action:'search_files', query:m[1], risk:'medium', label:`Find file ${m[1]}`};
+  if(m = p.match(/write\s+(?:file\s+)?([\w.\-\/\\]+)\s*:\s*([\s\S]+)/i))
+    return {action:'write_file', path:m[1], content:m[2], risk:'high', label:`Write ${m[1]}`};
+  if(m = p.match(/read\s+(?:file\s+)?([\w.\-\/\\]+)/i)) return {action:'read_file', path:m[1], risk:'medium', label:`Read ${m[1]}`};
+  if(m = p.match(/run\s+(.+)/i)) return {action:'shell', command:m[1], risk:'high', label:`Run: ${m[1]}`};
+  if(m = p.match(/remember\s+(.+)/i)) return {action:'remember', text:m[1], risk:'low', label:'Save to memory'};
+  if(/what do you remember|recall/.test(low)) return {action:'recall', risk:'low', label:'Recall memory'};
+  if(m = p.match(/(?:youtube search|search youtube(?: for)?)\s+(.+)/i))
+    return {action:'youtube_search', query:m[1], risk:'low', label:`YouTube search: ${m[1]}`};
+  if(m = p.match(/(?:research|search for|look up)\s+(.+)/i)) return {action:'research', query:m[1], risk:'low', label:`Research: ${m[1]}`};
+  if(m = p.match(/teach me\s+(.+)/i)) return {action:'teach', text:m[1], risk:'low', label:`Teach: ${m[1]}`};
+  if(/browser|website|gmail|whatsapp/.test(low)) return {action:'browser_act', instruction:p, risk:'medium', label:'Browser task'};
+  if(/click|type|premiere|illustrator|edit (the )?video|draw|scroll|drag/.test(low))
+    return {action:'computer_use', instruction:p, risk:'medium', label:'Computer-use task'};
+  return {action:'chat', risk:'low', label:'Reply',
+    text:`(mock brain, no API key) I heard: "${p}". Try: "open https://example.com", "list files", "remember ...", "teach me layer masks", "status", or set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY for a real brain.`};
+}
+function mockPlan(prompt){
+  const p = String(prompt||'').trim();
+  // Split chained tasks; "in the meantime / meanwhile / also" => parallel.
+  const parts = p.split(/\s+(?:and then|then|;)\s+/i).flatMap(chunk =>
+    chunk.split(/\s+(?:in the meantime|meanwhile|also)\s+/i)
+      .map((text, idx) => ({text:text.trim(), parallel: idx>0})));
+  const steps = parts.filter(x=>x.text).map(x => ({...mockOne(x.text), ...(x.parallel?{parallel:true}:{})}));
+  return steps.length ? steps : [mockOne(p)];
+}
+async function plan(prompt, opts){
+  try{
+    const r = await providers.planWithProviders(prompt, opts);
+    if(r && r.steps) return {steps:r.steps, brain:r.brain, attempts:r.attempts};
+    if(r && r.attempts && r.attempts.length)
+      return {steps:mockPlan(prompt), brain:'mock (providers failed: '+
+        r.attempts.map(a=>`${a.provider}: ${a.error}`).join('; ')+')', attempts:r.attempts};
+  }catch(e){ /* fall through to mock, never dead-end the user */ }
+  return {steps: mockPlan(prompt), brain:'mock', attempts:[]};
+}
+module.exports = { plan, mockPlan, mockOne };

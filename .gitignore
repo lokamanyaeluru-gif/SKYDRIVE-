@@ -1,0 +1,13 @@
+node_modules/
+dist/
+out/
+.env
+logs/
+*.log
+workspace-data/*
+!workspace-data/.gitkeep
+memory/*.local.md
+.DS_Store
+Thumbs.db
+
+!workspace-data/hello.txt

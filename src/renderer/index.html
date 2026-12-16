@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>opensky</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+<div id="pill" title="opensky — click to open">
+  <span id="dot" class="idle"></span><span id="pillLabel">opensky · idle</span><span id="chev">▾</span>
+</div>
+<main id="panel" hidden>
+  <header><strong>opensky</strong><span id="state">idle</span>
+    <button id="stopBtn" title="Emergency stop (Esc)">■ Stop</button></header>
+  <div id="log" aria-live="polite"></div>
+  <div id="row">
+    <button id="micBtn" title="Hold to talk (push-to-talk), release to send">🎙</button>
+    <input id="input" placeholder="Say the word… e.g. open https://example.com" autocomplete="off">
+    <button id="sendBtn">Do it</button>
+    <label id="ttsWrap" title="Silent by default, like your laptop build"><input type="checkbox" id="tts"> voice reply</label>
+  </div>
+  <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay always ask first</p>
+</main>
+<div id="modal" hidden><div id="card">
+  <h3>Approval needed</h3><p id="modalText"></p>
+  <div><button id="denyBtn">No, don't</button><button id="allowBtn">Yes, do it</button></div>
+</div></div>
+<script src="app.js"></script></body></html>

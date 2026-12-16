@@ -1,0 +1,223 @@
+# opensky (SKYDIVE)
+
+**Your open-source Skydive-style desktop agent.** One app, hands-off: a
+floating pill on your screen, you talk (or type), it decides the plan and
+does the task — and it stops and asks before sending, deleting, or paying.
+Move the mouse, press Esc, or hit Stop and it lets go.
+
+Built for **Omarchy Linux first** (work / AI / building) and **Windows**
+(games / college / editing). MIT licensed, free, no $100/month, no Mac-only.
+
+> **Honest status:** this is the cross-platform Electron build (v0.2.1).
+> It is **not** OpenAI Skydive, and it is **not** Lokamanya's far-ahead
+> laptop build (`~/projects/opensky`: Quickshell Dynamic Island, silent
+> Deepgram/Groq STT, live vision, cua-driver MCP, swarm). This repo is the
+> portable pill + agent core: everything below marked ✅ runs today,
+> ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
+> faked. The agent never claims success without tool proof.
+
+## Skydive features → this build
+
+| Skydive feature | Status here |
+|---|---|
+| Floating pill, listening/working states | ✅ Always-on-top frameless pill; idle/listening/working/approval/stopped; Ctrl+Alt+Space |
+| Talk, it does the task hands-off | ✅ Push-to-talk (hold mic) + text; multi-step plan → tools → verified summary |
+| Chained / "in the meantime" tasks | ✅ FIFO task queue; parallel swarm steps (max 4), cursor actions serialised by mutex |
+| Opens apps / websites live | ✅ Open URL, per-OS open-app map (Omarchy + Windows), approval-gated |
+| Sees screen live (video stream) | 🗺️ Visual-verification hook (`ctx.observe`) only; no live stream/vision model in this build |
+| Click/type in any app (Premiere, Illustrator…) | ⚠️ Cua Driver adapter: invokes the real CLI if installed + template set; honest not-installed error otherwise |
+| Browser control | ⚠️ agent-browser adapter: opens URLs if installed; instruction template via env |
+| Research / YouTube search | ⚠️ agent-reach adapter if installed; honest held-query error otherwise |
+| MCP tools | ✅ Minimal stdio MCP client (initialize, tools/list, tools/call) via `OPENSKY_MCP_SERVERS` |
+| Write + format email | ✅ Brain drafts; **send always asks first**, and no send connector is wired, so nothing is ever sent silently |
+| Teaching: draws on screen | ✅ Click-through overlay with ring/arrow at norm1000 coordinates (`teach me layer masks`); guidance only, no clicking |
+| Stops & asks before send/delete/pay | ✅ SafetyGate approval modal: send/delete/pay/shell/app/file-write/read/search/computer-use/browser |
+| Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
+| Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
+| Voice | ✅ Web Speech STT (where Chromium supports it), interim transcript, **silent by default (no TTS)**; optional voice reply toggle; Whisper/Kokoro/Piper sidecar interface + check scripts |
+| Brain | ✅ Gemini / OpenRouter / OpenAI-compatible with 429/503 failover + cooldown; mock offline planner with no key |
+| Memory | ✅ Markdown memory (`memory/MEMORY.md`), remember/recall |
+| Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
+| Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
+| Audit | ✅ Append-only `logs/audit.log` (gitignored) |
+| Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
+
+## Clone and run
+
+Needs Node.js 18+.
+
+### Omarchy Linux
+```bash
+git clone https://github.com/lokamanyaeluru-gif/SKYDRIVE-.git opensky
+cd opensky
+npm install
+npm start
+```
+Hyprland: the pill is an always-on-top frameless window. If tiling grabs
+it, float it, e.g. in `hyprland.conf`:
+`windowrulev2 = float, class:^(opensky|electron)$` (adjust the class to
+what `hyprctl clients` shows).
+
+### Windows (PowerShell)
+
+Needs Git and Node.js 18+ (`node --version`). Same app, same pill:
+always-on-top frameless window, system-tray icon (Show/hide, Stop, Quit),
+single-instance (double-clicking again focuses the pill), Ctrl+Alt+Space
+show/hide, Esc / Ctrl+Alt+Esc stop, mouse-move takeover.
+
+```powershell
+git clone https://github.com/lokamanyaeluru-gif/SKYDRIVE-.git opensky
+cd opensky
+npm.cmd install
+npm.cmd start
+```
+Use `npm.cmd` in PowerShell: plain `npm` resolves to `npm.ps1`, which
+Windows' default execution policy often blocks ("running scripts is
+disabled on this system"). `npm.cmd` avoids that with no policy change.
+The same applies to the voice check:
+`powershell -ExecutionPolicy Bypass -File .\scripts\check-voice.ps1`
+
+Windows app names that work: `open notepad`, `open calc`, `open explorer`,
+`open chrome`, `open edge`, `open vs code`, `open powershell`,
+`open windows terminal`, `open settings`, `open paint`, `open task manager`.
+Chrome/Edge/VS Code are found in Program Files / LocalAppData even when
+they are not on PATH; `.cmd` launchers (VS Code, npm-style CLIs, MCP
+`npx`) are run through `cmd.exe` with quoted arguments. File paths accept
+both `notes\a.txt` and `notes/a.txt`; the workspace jail is
+case-insensitive and blocks drive/UNC escapes.
+
+> **Honest Windows status:** Windows parity is unit-tested on Linux
+> (mocked `win32` platform + `path.win32` jail tests in
+> `tests/windows.js`), but the GUI has **not yet been run on a real
+> Windows machine** in this build. First run on Windows: check the pill
+> floats above other windows, the tray icon appears, Ctrl+Alt+Space is
+> not taken by another app, and mic permission (Windows Settings >
+> Privacy > Microphone) if you use push-to-talk. Typing always works.
+
+### Packaging (optional)
+```powershell
+npm.cmd run dist:win     # on Windows: NSIS installer in dist\
+```
+```bash
+npm run dist:linux       # on Linux: AppImage in dist/
+```
+Packaged builds keep memory/logs/workspace/`.env` in the per-user data
+folder (`%APPDATA%\opensky` on Windows), not in Program Files. Set
+`OPENSKY_HOME` to override. Building the Windows installer on Linux is
+not supported here — run `dist:win` on Windows.
+
+## Brain (optional — runs with no key)
+
+With no key, the **mock planner** handles `open https://…`, `open terminal`,
+`list files`, `read hello.txt`, `write notes.txt: hello`, `find file hello`,
+`run echo hi`, `remember …`, `what do you remember`, `research …`,
+`youtube search …`, `teach me …`, `status`, chained tasks
+(`list files and then read hello.txt`), parallel tasks
+(`research gta 6 in the meantime remember …`), and routes send/delete/pay
+to the approval gate.
+
+Real brain: copy `.env.example` to `.env` (never commit `.env`) and set a
+key. Providers fail over in `OPENSKY_PROVIDERS` order on 429/503 with a
+cooldown, then fall back to mock — the task never dead-ends:
+```bash
+cp .env.example .env
+# Gemini, OpenRouter, and/or any OpenAI-compatible endpoint:
+GEMINI_API_KEY=... OPENROUTER_API_KEY=... npm start
+```
+The brain must return a JSON step plan; the same SafetyGate applies no
+matter what the model asks for.
+
+## Try these
+- `status` — which adapters/voice tools are actually installed
+- `open https://example.com`
+- `list files` → approval → lists `workspace-data/`
+- `write notes.txt: hello opensky` → approval → jailed write, byte-count proof
+- `remember I use Omarchy for building, Windows for games`
+- `teach me layer masks` → teaching overlay
+- `send a message to Karan` → approval modal; approving still sends nothing
+  (no connector wired) — honestly reported, never faked
+- `run echo hello` → approval → allowlisted shell only
+- While a task works: move the mouse / press Esc → it lets go
+
+## Voice
+Silent by default (STT only), matching the laptop build. Hold the mic
+button to talk, release to send; interim transcript shows live. Web Speech
+API may be unavailable in some Electron/Chromium builds — typing always
+works. Tick **voice reply** only if you want `speechSynthesis` replies.
+
+Local sidecar: `src/voice/sidecar.js` detects Whisper/Kokoro/Piper and
+invokes env templates (`OPENSKY_WHISPER_CMD/ARGS`, `OPENSKY_TTS_CMD/ARGS`),
+failing honestly if absent. Check what's installed:
+```bash
+./scripts/check-voice.sh        # Omarchy/Linux
+.\scripts\check-voice.ps1       # Windows
+```
+
+## Adapters (computer-use / browser / research / MCP)
+Binaries are **not bundled**. If installed, adapters invoke the real CLI;
+argv templates are env-configurable because these CLIs evolve:
+`OPENSKY_CUA_CMD/ARGS`, `OPENSKY_BROWSER_CMD/ARGS`, `OPENSKY_REACH_CMD/ARGS`
+(JSON argv arrays, `{instruction}`/`{query}`/`{url}` placeholders, no shell).
+Defaults: `cua-driver act {instruction}`, `agent-browser open {url}`,
+`agent-reach search {query}`. If a binary is missing you get an honest
+"NOT done" message with the held instruction — never fake success.
+
+MCP: set `OPENSKY_MCP_SERVERS` in `.env`, e.g.
+`{"files":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","."]}}`
+and steps can call `mcp_tool` through the same approval/verification path.
+
+Adapter targets are MIT/Apache-2.0 projects (trycua/cua,
+vercel-labs/agent-browser, Panniantong/agent-reach); check each licence
+before bundling. Memory follows the markdown-files pattern only — no GPL
+nanoMuse code and no noncommercial openbot code is vendored.
+
+## Architecture
+```
+src/main.js            Electron: pill, IPC, FIFO queue, takeover watch, overlay
+src/preload.js         Safe bridge (contextIsolation, no node in renderer)
+src/renderer/          Pill + chat, push-to-talk, approval modal, teach overlay
+src/agent/planner.js   Mock planner (chained/parallel) + provider dispatch
+src/agent/providers.js Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
+src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
+src/agent/tools.js     URL/app map (win32+linux)/files (jailed)/shell built-ins/memory/status
+src/agent/safety.js    SafetyGate classification + takeover/stop state
+src/agent/verify.js    Proof-only verification, honest summary, visual hook
+src/agent/memory.js    Markdown memory (memory/MEMORY.md)
+src/agent/config.js    .env loader (shell env wins)
+src/agent/audit.js     Append-only audit log (logs/audit.log, gitignored)
+src/adapters/index.js  Cua / agent-browser / agent-reach CLIs + MCP client
+src/voice/sidecar.js   Whisper/Kokoro/Piper detection + invocation
+scripts/               check-voice.sh / .ps1 (installs nothing)
+tests/                 Syntax check + smoke + Windows-parity tests (no Electron needed)
+build/icon.png         App/tray/packaging icon (electron-builder derives .ico)
+```
+Loop: **plan → SafetyGate → tool → proof verification → honest summary →
+audit log**. File access is jailed to `OPENSKY_WORKSPACE`
+(default `./workspace-data`).
+
+## Safety
+- Approval before send/delete/pay/shell/app/file access/computer-use/browser.
+- Human takeover: mouse move while working, pill input activity, Stop,
+  Esc, Ctrl+Alt+Esc. `OPENSKY_TAKEOVER=off` disables cursor polling only.
+- No success claim without explicit tool proof.
+- Secrets only in `.env`/shell, never in code or git.
+
+## Test
+```bash
+npm run check   # node --check every JS file + package.json
+npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
+                # + Windows parity (win32 jail/app-map/shell/.cmd quoting, mocked)
+```
+
+## Roadmap
+1. Live screen stream + vision model (the Skydive speed claim), real
+   element detection for teaching, post-action visual diff.
+2. Cua click/type gestures (double/right/drag/scroll) driven from vision
+   coordinates; per-app allowlist. (The laptop build is ahead here.)
+3. Gmail/WhatsApp connectors — send still asks first.
+4. Local voice sidecar wired into the renderer (faster-whisper + VAD),
+   wake word, Hyprland layer-shell pill.
+5. Multi-agent planner/workers behind the one pill; verify GUI on real Windows.
+
+## Licence
+MIT — see [LICENSE](LICENSE).

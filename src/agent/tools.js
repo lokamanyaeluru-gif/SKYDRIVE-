@@ -1,0 +1,210 @@
+'use strict';
+const fs = require('fs'); const path = require('path'); const os = require('os');
+const adapters = require('../adapters');
+const memory = require('./memory');
+const voice = require('../voice/sidecar');
+
+const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
+// Per-OS app specs. `candidates` are absolute paths tried before PATH
+// (Chrome/Edge/VS Code install outside PATH on Windows); `uri` opens via
+// shell.openExternal (Windows Settings); args are passed as argv, no shell.
+function winCandidates(env, ...rels){
+  const roots=[env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
+  const out=[]; for(const r of roots) for(const rel of rels) out.push(path.win32.join(r, rel));
+  return out;
+}
+function appMap(platform, env){
+  env = env || process.env;
+  if(platform==='win32') return {
+    notepad:{command:'notepad.exe'}, calc:{command:'calc.exe'}, calculator:{command:'calc.exe'},
+    explorer:{command:'explorer.exe'}, files:{command:'explorer.exe'},
+    chrome:{command:'chrome.exe', candidates:winCandidates(env,'Google\\Chrome\\Application\\chrome.exe')},
+    edge:{command:'msedge.exe', candidates:winCandidates(env,'Microsoft\\Edge\\Application\\msedge.exe')},
+    browser:{command:'msedge.exe', candidates:winCandidates(env,'Microsoft\\Edge\\Application\\msedge.exe')},
+    code:{command:'code.cmd', candidates:winCandidates(env,'Microsoft VS Code\\bin\\code.cmd')},
+    vscode:{command:'code.cmd', candidates:winCandidates(env,'Microsoft VS Code\\bin\\code.cmd')},
+    opencode:{command:'opencode.cmd'}, terminal:{command:'wt.exe'},
+    powershell:{command:'powershell.exe'}, cmd:{command:'cmd.exe'},
+    settings:{uri:'ms-settings:'}, paint:{command:'mspaint.exe'},
+    taskmanager:{command:'taskmgr.exe'}, controlpanel:{command:'control.exe'}
+  };
+  if(platform==='darwin') return Object.fromEntries(
+    ['notepad','calculator','calc','explorer','files','terminal','browser','chrome','edge','settings','paint']
+      .map(k=>[k,{command:'open',args:['-a',k==='files'||k==='explorer'?'Finder':k]}])
+      .concat([['code',{command:'code'}],['vscode',{command:'code'}],['opencode',{command:'opencode'}]]));
+  return { // linux / Omarchy
+    notepad:{command:'gedit'}, calc:{command:'gnome-calculator'}, calculator:{command:'gnome-calculator'},
+    explorer:{command:'xdg-open',args:[os.homedir()]}, files:{command:'xdg-open',args:[os.homedir()]},
+    terminal:{command:env.TERMINAL||'xterm'}, browser:{command:'xdg-open',args:['https://example.com']},
+    chrome:{command:'google-chrome'}, chromium:{command:'chromium'}, edge:{command:'microsoft-edge'},
+    code:{command:'code'}, vscode:{command:'code'}, opencode:{command:'opencode'},
+    settings:{command:'gnome-control-center'}, paint:{command:'gimp'}
+  };
+}
+const APP_ALIASES = { 'vs code':'vscode','visual studio code':'vscode','google chrome':'chrome',
+  'microsoft edge':'edge','file explorer':'explorer','windows terminal':'terminal',
+  'task manager':'taskmanager','control panel':'controlpanel','windows settings':'settings' };
+function normalizeAppName(name){
+  const n = String(name||'').toLowerCase().trim().replace(/[-_]+/g,' ').replace(/\s+/g,' ');
+  return APP_ALIASES[n] || n.replace(/ /g,'');
+}
+function resolveApp(name, platform, env, whichFn){
+  platform = platform || process.platform; env = env || process.env;
+  whichFn = whichFn || ((c)=>adapters.which(c,{platform,env}));
+  const key = normalizeAppName(name);
+  const spec = appMap(platform, env)[key];
+  if(!spec) return {name:key, configured:false, message:`No per-OS mapping for "${name}" yet. Add it in src/agent/tools.js appMap().`};
+  if(spec.uri) return {name:key, uri:spec.uri, args:[], configured:true, found:spec.uri};
+  for(const c of (spec.candidates||[])) if(fs.existsSync(c))
+    return {name:key, command:spec.command, args:spec.args||[], found:c, configured:true};
+  const found = whichFn(spec.command);
+  return {name:key, command:spec.command, args:spec.args||[], found:found||null,
+          configured:!!found,
+          message: found?undefined:`"${key}" maps to ${spec.command}, which is not installed/on PATH here. Nothing was launched.`};
+}
+// Back-compat export shape (name -> command) for status/docs.
+const APP_MAP = Object.fromEntries(['win32','linux','darwin'].map(p=>
+  [p, Object.fromEntries(Object.entries(appMap(p,{})).map(([k,v])=>[k, v.command||v.uri]))]));
+function workspaceRoot(root, env){
+  env = env || process.env;
+  return env.OPENSKY_WORKSPACE ? path.resolve(env.OPENSKY_WORKSPACE) : path.join(root,'workspace-data');
+}
+// File jail. Both / and \\ count as separators on every OS (a model may
+// emit notes\\a.txt on Linux or notes/a.txt on Windows), and Windows
+// comparison is case-insensitive with drive/UNC absolutes rejected by the
+// relative-path check. pathImpl is injectable so win32 rules test on Linux.
+function safeJoin(base, rel, pathImpl){
+  pathImpl = pathImpl || path;
+  const baseResolved = pathImpl.resolve(base);
+  const relNorm = String(rel==null||rel==='' ? '.' : rel).replace(/[\\/]+/g, pathImpl.sep);
+  const target = pathImpl.resolve(baseResolved, relNorm);
+  const relCheck = pathImpl.relative(baseResolved, target);
+  if(relCheck==='..' || relCheck.startsWith('..'+pathImpl.sep) || pathImpl.isAbsolute(relCheck))
+    throw new Error('Path escapes the opensky workspace folder. Blocked.');
+  return target;
+}
+// Allowlisted shell, implemented as cross-platform built-ins: echo/dir/
+// date/time/pwd/ls are cmd.exe built-ins with no .exe on Windows, so
+// execFile-ing them would fail there. Nothing here spawns a shell.
+function parseShellCommand(command){
+  const parts=[]; let cur='', quote=null;
+  for(const ch of String(command||'').trim()){
+    if(quote){ if(ch===quote) quote=null; else cur+=ch; }
+    else if(ch==='"' || ch==="'") quote=ch;
+    else if(/\s/.test(ch)){ if(cur){parts.push(cur);cur='';} }
+    else cur+=ch;
+  }
+  if(cur) parts.push(cur);
+  return parts;
+}
+function runShell(command, ctx){
+  ctx = ctx || {};
+  const parts = parseShellCommand(command);
+  const cmd = (parts[0]||'').toLowerCase().replace(/\.exe$/,'');
+  const args = parts.slice(1);
+  if(!SHELL_ALLOWLIST.has(cmd))
+    return {ok:false, message:`Command not allowlisted. Allowed: ${[...SHELL_ALLOWLIST].join(', ')}`};
+  const ws = workspaceRoot(ctx.root||'.', ctx.env);
+  switch(cmd){
+    case 'echo': return {ok:true, proof:'shell-builtin', message:args.join(' ')||'(no output)'};
+    case 'pwd': return {ok:true, proof:'shell-builtin', message:ws};
+    case 'whoami': return {ok:true, proof:'shell-builtin',
+      message:(ctx.env&&(ctx.env.USERNAME||ctx.env.USER))||os.userInfo().username};
+    case 'hostname': return {ok:true, proof:'shell-builtin', message:os.hostname()};
+    case 'date': return {ok:true, proof:'shell-builtin', message:new Date().toString()};
+    case 'time': return {ok:true, proof:'shell-builtin', message:new Date().toLocaleTimeString()};
+    case 'ls': case 'dir': {
+      const sub = args.find(a=>!a.startsWith('-') && !/^\/[a-z]$/i.test(a)) || '.';
+      const dir = safeJoin(ws, sub);
+      const items = fs.readdirSync(dir,{withFileTypes:true})
+        .map(d=>(d.isDirectory()?'[dir] ':'')+d.name);
+      return {ok:true, proof:'shell-builtin', message:items.length?items.join('\n'):'(empty folder)'};
+    }
+    case 'node':
+      if(args.length===1 && ['--version','-v'].includes(args[0]))
+        return {ok:true, proof:'shell-builtin', message:process.version};
+      return {ok:false, message:'Only "node --version" is allowlisted (bare node would hang in a REPL).'};
+  }
+}
+function searchFiles(base, query, limit=50){
+  const q = String(query||'').toLowerCase(); const hits = [];
+  (function walk(dir, rel){
+    if(hits.length >= limit) return;
+    for(const d of fs.readdirSync(dir, {withFileTypes:true})){
+      const r = rel ? rel+'/'+d.name : d.name;
+      if(d.name.toLowerCase().includes(q)) hits.push((d.isDirectory()?'[dir] ':'')+r);
+      if(d.isDirectory()) walk(path.join(dir,d.name), r);
+      if(hits.length >= limit) return;
+    }
+  })(base, '');
+  return hits;
+}
+async function execute(step, ctx){
+  const root = ctx.root;
+  switch(step.action){
+    case 'chat': return {ok:true, proof:'chat-reply', message: step.text || 'Done.'};
+    case 'status': {
+      const s = await adapters.statusAll();
+      return {ok:true, proof:'status-check', message: s.message + '\n' + voice.detect().message};
+    }
+    case 'open_url': {
+      const url = new URL(step.url);
+      if(!['http:','https:'].includes(url.protocol)) throw new Error('Only http/https URLs can be opened.');
+      if(ctx.openExternal) await ctx.openExternal(url.toString());
+      return {ok:true, proof: ctx.openExternal?'shell.openExternal':'url-validated (no opener in this context)',
+              message:`Opened ${url.toString()}`};
+    }
+    case 'open_app': {
+      const platform = ctx.platform || process.platform;
+      const app = resolveApp(step.app, platform, ctx.env, ctx.whichFn);
+      if(!app.command && !app.uri) return {ok:false, configured:false, message:app.message};
+      if(app.uri){
+        if(!ctx.openExternal) return {ok:false, configured:true,
+          message:`"${app.name}" opens via ${app.uri}, but no opener is available in this context. Nothing was launched.`};
+        await ctx.openExternal(app.uri);
+        return {ok:true, proof:'shell.openExternal', message:`Opened ${app.name} (${app.uri})`};
+      }
+      if(!app.found) return {ok:false, configured:false, message:app.message};
+      const launch = ctx.launchApp || ((file,args)=>adapters.launchDetached(file,args,{platform,env:ctx.env}));
+      await launch(app.found, app.args);
+      return {ok:true, proof:'process-spawned', message:`Launched ${app.name} (${app.found})`};
+    }
+    case 'list_files': {
+      const dir = safeJoin(workspaceRoot(root), step.path||'.');
+      const items = fs.readdirSync(dir, {withFileTypes:true}).map(d=>(d.isDirectory()?'[dir] ':'')+d.name);
+      return {ok:true, proof:'fs-readdir', message: items.length ? items.join('\n') : '(empty folder)'};
+    }
+    case 'search_files': {
+      const hits = searchFiles(workspaceRoot(root), step.query);
+      return {ok:true, proof:'fs-search', message: hits.length ? hits.join('\n') : `No file matching "${step.query}" in the workspace folder.`};
+    }
+    case 'read_file': {
+      const file = safeJoin(workspaceRoot(root), step.path);
+      return {ok:true, proof:'fs-read', message: fs.readFileSync(file,'utf8').slice(0,8000)};
+    }
+    case 'write_file': {
+      const file = safeJoin(workspaceRoot(root), step.path);
+      fs.mkdirSync(path.dirname(file), {recursive:true});
+      fs.writeFileSync(file, String(step.content ?? ''));
+      return {ok:true, proof:'fs-write:'+fs.statSync(file).size+'B', message:`Wrote ${step.path} (${fs.statSync(file).size} bytes) in the workspace folder.`};
+    }
+    case 'shell': return runShell(step.command, ctx);
+    case 'remember': return {ok:true, proof:'memory-append', message: memory.remember(root, step.text)};
+    case 'recall': return {ok:true, proof:'memory-read', message: memory.recall(root)};
+    case 'research': return adapters.reach.search(step.query);
+    case 'youtube_search': return adapters.reach.youtubeSearch(step.query);
+    case 'browser_act': return adapters.browser.act(step.instruction);
+    case 'computer_use': return adapters.cua.act({instruction: step.instruction});
+    case 'mcp_tool': return adapters.mcp.callMcpTool(step.server, step.tool, step.args);
+    case 'teach': {
+      if(ctx.showTeachOverlay) ctx.showTeachOverlay(step.text || 'Look here', step.x, step.y);
+      return {ok:true, proof: ctx.showTeachOverlay?'overlay-shown':'overlay-unavailable-in-this-context',
+              message:`Teaching overlay: ${step.text||''} (guidance only, nothing clicked)`};
+    }
+    case 'send': case 'delete': case 'pay':
+      return {ok:false, message:`"${step.action}" was approved, but no send/delete/pay connector is wired in this build. Nothing was sent/deleted/paid.`};
+    default: return {ok:false, message:`Unknown action: ${step.action}`};
+  }
+}
+module.exports = { execute, safeJoin, workspaceRoot, searchFiles, SHELL_ALLOWLIST, APP_MAP,
+  appMap, resolveApp, normalizeAppName, parseShellCommand, runShell };

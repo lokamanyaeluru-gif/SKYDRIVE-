@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:transparent;font-family:system-ui,sans-serif;overflow:hidden}
+#ring{position:absolute;width:90px;height:90px;border:5px solid #ffd60a;border-radius:50%;
+  transform:translate(-50%,-50%);box-shadow:0 0 0 4px rgba(0,0,0,.35),0 10px 40px rgba(0,0,0,.4)}
+#box{position:absolute;transform:translate(-50%,0);background:rgba(255,214,10,.95);color:#111;
+  padding:14px 20px;border-radius:16px;font-size:24px;font-weight:700;max-width:70vw;text-align:center;
+  box-shadow:0 10px 40px rgba(0,0,0,.4)}
+#arrow{position:absolute;transform:translate(-50%,0);font-size:56px;color:#ffd60a;text-shadow:0 2px 10px #000}
+</style></head><body><div id="ring"></div><div id="box"></div><div id="arrow">⬇</div>
+<script>
+// x/y are 0..1000 normalised screen coordinates (norm1000, like the laptop
+// build's click_norm); default is centre-top guidance.
+const q=new URLSearchParams(location.search);
+const x=Math.min(1000,Math.max(0,Number(q.get('x')??500)));
+const y=Math.min(1000,Math.max(0,Number(q.get('y')??300)));
+document.getElementById('box').textContent=q.get('text')||'Look here';
+const ring=document.getElementById('ring'), box=document.getElementById('box'), arrow=document.getElementById('arrow');
+ring.style.left=x/10+'vw'; ring.style.top=y/10+'vh';
+box.style.left=x/10+'vw'; box.style.top='calc('+y/10+'vh - 150px)';
+arrow.style.left=x/10+'vw'; arrow.style.top='calc('+y/10+'vh - 92px)';
+</script>
+</body></html>
