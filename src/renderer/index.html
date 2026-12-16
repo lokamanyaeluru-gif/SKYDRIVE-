@@ -12,8 +12,25 @@
     <label>display <select id="displaySel" title="Capture/stream display"></select></label>
     <button id="watchBtn" title="Watch mode: suggest on relevant screen changes, never act alone">👁 watch</button>
     <button id="liveBtn" title="Gemini Live full duplex (needs OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)">🎧 live</button>
+    <button id="settingsBtn" title="Settings, profiles, wake word, updates">⚙ settings</button>
     <button id="undoBtn" title="Undo last action where possible">↩ undo</button>
   </div>
+  <section id="onboarding" hidden><strong>First-run setup</strong><div id="onboardSteps"></div>
+    <button id="onboardDone">Finish setup</button></section>
+  <section id="settingsPanel" hidden><strong>Settings</strong>
+    <label>provider <select id="setProvider"><option>auto</option><option>gemini</option><option>opencode</option><option>openrouter</option><option>openai-compatible</option><option>mock</option></select></label>
+    <label>model <input id="setModel" placeholder="provider default"></label>
+    <label>stream fps <input id="setFps" type="number" min="1" max="30"></label>
+    <label>profile <select id="setProfile"><option>strict</option><option>balanced</option><option>trusted</option></select></label>
+    <label>approvals <select id="setApproval"><option value="ask">ask</option><option value="profile">profile</option><option value="never-send-delete-pay">hands-off except send/delete/pay</option></select></label>
+    <label><input type="checkbox" id="setSilent"> silent (no voice reply)</label>
+    <label><input type="checkbox" id="setWake"> wake word</label>
+    <label>wake phrase <input id="setWakePhrase"></label>
+    <div><button id="settingsSave">Save settings</button>
+    <button id="updateBtn">Check updates</button>
+    <button id="diagBtn">Export diagnostics</button></div>
+  </section>
+  <div id="swarmGraph" hidden></div>
   <div id="log" aria-live="polite"></div>
   <div id="row">
     <button id="micBtn" title="Hold to talk (push-to-talk), release to send">🎙</button>
@@ -21,7 +38,7 @@
     <button id="sendBtn">Do it</button>
     <button id="streamBtn" title="Start/stop live screen stream (privacy: only while on, auto-stops on takeover)">▶ stream</button>
     <span id="streamDot" hidden title="Screen is being streamed to opensky vision">● LIVE</span>
-    <label id="ttsWrap" title="Silent by default, like your laptop build"><input type="checkbox" id="tts"> voice reply</label>
+    <label id="ttsWrap" title="Silent by default"><input type="checkbox" id="tts"> voice reply</label>
   </div>
   <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay always ask first</p>
 </main>

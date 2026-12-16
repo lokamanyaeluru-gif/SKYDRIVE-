@@ -162,6 +162,10 @@ async function run(){
       else log((r.verified?'✓ ':'✗ ')+r.message);
     }
     if(summary) log(summary);
+    try{ const g=await window.opensky.swarmGraph(prompt);
+      if(g.tasks && g.tasks.length>1){ $('swarmGraph').hidden=false;
+        $('swarmGraph').textContent='Swarm graph:\n'+g.tasks.map(x=>x.id+': '+x.label+(x.deps.length?' ← '+x.deps.join(','):'')).join('\n'); }
+    }catch(_){}
     speak(summary||'');
     log(`(brain: ${brain})`);
   }catch(e){ log('Error: '+e.message); }
@@ -276,3 +280,46 @@ window.opensky.onLiveAudio((part)=>{
     if(gen!==playGeneration) try{src.stop();}catch(_){}
   }catch(_){}
 });
+
+// --- v0.7: settings UI, onboarding wizard, wake word, updates/diagnostics ---
+let appSettings=null, wakeRecognizer=null;
+async function refreshSettings(){
+  try{ const r=await window.opensky.settingsGet(); appSettings=r.settings;
+    $('setProvider').value=appSettings.provider; $('setModel').value=appSettings.model||'';
+    $('setFps').value=appSettings.streamFps; $('setProfile').value=appSettings.profile;
+    $('setApproval').value=appSettings.approvalMode; $('setSilent').checked=!!appSettings.silent;
+    $('tts').checked=!appSettings.silent;
+    $('setWake').checked=!!appSettings.wakeWord; $('setWakePhrase').value=appSettings.wakePhrase;
+    $('onboarding').hidden=!!appSettings.onboarded;
+    $('onboardSteps').textContent=(r.onboarding||[]).map(s=>(s.done?'✓ ':'○ ')+s.title).join('\n');
+    if(r.session && r.session.crashed) log('Recovered from a previous crash/unclean exit. Session restored; nothing was re-run automatically.');
+    if(appSettings.wakeWord) startWakeListener(); else stopWakeListener();
+  }catch(e){ log('Settings load failed: '+e.message); }
+}
+$('settingsBtn').addEventListener('click', ()=>{ $('settingsPanel').hidden=!$('settingsPanel').hidden; refreshSettings(); });
+$('settingsSave').addEventListener('click', async()=>{
+  const r=await window.opensky.settingsSet({provider:$('setProvider').value,model:$('setModel').value,
+    streamFps:Number($('setFps').value),profile:$('setProfile').value,approvalMode:$('setApproval').value,
+    silent:$('setSilent').checked,wakeWord:$('setWake').checked,wakePhrase:$('setWakePhrase').value});
+  log('Settings saved: '+JSON.stringify(r.settings)); refreshSettings(); });
+$('onboardDone').addEventListener('click', async()=>{
+  await window.opensky.onboardingComplete({provider:$('setProvider').value,profile:$('setProfile').value,
+    approvalMode:$('setApproval').value,silent:$('setSilent').checked,wakeWord:$('setWake').checked});
+  log('Setup finished. Send/delete/pay will always ask first.'); refreshSettings(); });
+$('updateBtn').addEventListener('click', async()=>{ const r=await window.opensky.updateCheck(); log(r.message); });
+$('diagBtn').addEventListener('click', async()=>{ const r=await window.opensky.diagnosticsExport(); log(r.message); });
+function startWakeListener(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR || wakeRecognizer) { if(!SR) log('Wake word on, but Web Speech unavailable here; sidecar/transcript path only.'); return; }
+  wakeRecognizer=new SR(); wakeRecognizer.lang='en-IN'; wakeRecognizer.continuous=true; wakeRecognizer.interimResults=false;
+  wakeRecognizer.onresult=async(e)=>{ const text=[...e.results].map(r=>r[0].transcript).join(' ');
+    const r=await window.opensky.wakeTranscript(text);
+    if(r.detected){ await toggle(true); log('Wake word heard: '+r.phrase);
+      if(r.command){ $('input').value=r.command; run(); } } };
+  wakeRecognizer.onerror=()=>{}; wakeRecognizer.onend=()=>{ wakeRecognizer=null;
+    if(appSettings && appSettings.wakeWord) setTimeout(startWakeListener,1000); };
+  try{ wakeRecognizer.start(); log('Wake word listening (local transcript match; off by default): "'+appSettings.wakePhrase+'"'); }catch(_){}
+}
+function stopWakeListener(){ if(wakeRecognizer){ try{wakeRecognizer.stop();}catch(_){} wakeRecognizer=null; } }
+window.opensky.onWake((r)=>{ log('Wake word: '+r.phrase+(r.command?' → '+r.command:'')); });
+refreshSettings();

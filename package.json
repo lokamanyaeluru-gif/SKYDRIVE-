@@ -15,14 +15,15 @@
     "check": "node tests/check-syntax.js",
     "dev": "electron . --dev",
     "start": "electron .",
-    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js && node tests/v04.js && node tests/opencode.js && node tests/v05.js && node tests/v06.js",
+    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js && node tests/v04.js && node tests/opencode.js && node tests/v05.js && node tests/v06.js && node tests/v07-core.js && node tests/v07-swarm.js && node tests/v07.js",
     "pack": "electron-builder --dir",
     "dist:win": "electron-builder --win nsis",
     "dist:linux": "electron-builder --linux AppImage",
     "bench": "node scripts/bench.js",
-    "verify:builder": "node scripts/verify-builder.js"
+    "verify:builder": "node scripts/verify-builder.js",
+    "dist:mac": "electron-builder --mac dmg zip"
   },
-  "version": "0.6.0",
+  "version": "0.7.0",
   "build": {
     "appId": "io.opensky.app",
     "productName": "opensky",
@@ -44,20 +45,44 @@
       "target": [
         "nsis"
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "signAndEditExecutable": true,
+      "verifyUpdateCodeSignature": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "differentialPackage": true
     },
     "linux": {
       "target": [
         "AppImage"
       ],
       "icon": "build/icon.png",
-      "category": "Utility"
+      "category": "Utility",
+      "executableName": "opensky"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "lokamanyaeluru-gif",
+        "repo": "SKYDRIVE-",
+        "releaseType": "release"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
   }
 }

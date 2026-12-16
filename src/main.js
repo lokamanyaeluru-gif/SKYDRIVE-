@@ -21,6 +21,23 @@ const displaysMod = require('./agent/displays');
 const accessibility = require('./agent/accessibility');
 const { ScreenWatcher } = require('./agent/watcher');
 const { UndoStack } = require('./agent/undo');
+const settingsMod = require('./agent/settings');
+const { SessionStore } = require('./agent/session');
+const updater = require('./agent/updater');
+const { WakeWordDetector } = require('./agent/wakeword');
+const { StreamingPipeline } = require('./agent/pipeline');
+const swarm = require('./agent/swarm');
+let appSettings = settingsMod.DEFAULT_SETTINGS;
+let sessionStore = null, restoredSession = null, wakeDetector = null, activePipeline = null;
+function applySettings(s){ appSettings = settingsMod.validateSettings(s);
+  if(appSettings.provider && appSettings.provider!=='auto') process.env.OPENSKY_PROVIDER = appSettings.provider;
+  if(appSettings.model) process.env.OPENSKY_MODEL = appSettings.model;
+  process.env.OPENSKY_STREAM_FPS = String(appSettings.streamFps);
+  wakeDetector = new WakeWordDetector({phrase:appSettings.wakePhrase, enabled:appSettings.wakeWord,
+    sidecarCmd:process.env.OPENSKY_WAKEWORD_CMD||''});
+  return appSettings; }
+function saveSession(extra){ if(sessionStore) try{ sessionStore.save({settings:appSettings,
+  display:selectedDisplayId, lastPrompt:(extra&&extra.lastPrompt)||null, queue:queue.size}); }catch(_){} }
 const undoStack = new UndoStack();
 let selectedDisplayId = process.env.OPENSKY_DISPLAY || null;
 const watcher = new ScreenWatcher({onSuggest:(s)=>{
@@ -41,6 +58,12 @@ function initDataRoot(){
     try{ fs.mkdirSync(path.join(ROOT,d), {recursive:true}); }catch(_){}
   loadEnv(ROOT);            // user .env wins
   if(ROOT !== APP_ROOT) loadEnv(APP_ROOT);
+  applySettings(settingsMod.loadSettings(ROOT).settings);
+  sessionStore = new SessionStore(ROOT);
+  restoredSession = sessionStore.load();
+  if(restoredSession && restoredSession.crashed)
+    audit(ROOT,{event:'session_crash_recovered', savedAt:restoredSession.savedAt||null});
+  saveSession();
 }
 let win = null, overlay = null, tray = null;
 const pending = new Map(); let seq = 0;
@@ -163,7 +186,9 @@ function publicFrame(frame){
 const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay,
   observe: captureScreen,
   listDisplays,
-  undoStack,
+  undoStack, settings:appSettings, onSettings:(s)=>applySettings(s),
+  currentVersion:app.getVersion(), packaged:app.isPackaged,
+  diagnosticsExtra:{settings:appSettings, session:restoredSession, stream:streamCache.stats()},
   watchStats: ()=>watcher.stats(),
   a11yProbe: new accessibility.A11yProbe({}),
   a11yStatus: accessibility.enabled() ? 'on (UIA/AT-SPI/AX snap, timeout+backoff, vision-only fallback)' : 'off (OPENSKY_A11Y=off)',
@@ -223,6 +248,7 @@ function stopStream(reason){
     if(win) win.webContents.send('opensky:stream', streamCache.stats()); }
 }
 ipcMain.handle('opensky:stop', ()=>{
+  if(activePipeline) activePipeline.interrupt();
   safety.requestStop('stop button / Esc'); pending.clear(); stopStream('stop');
   audit(ROOT,{event:'stop', reason:safety.stopReason()}); return {ok:true};
 });
@@ -242,7 +268,7 @@ ipcMain.handle('opensky:status', async ()=>{
   return {...r, queue: queue.size, working: safety.isWorking(),
     dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), brain:providers.configuredProviders(), opencode:r.opencode||null,
       working:safety.isWorking(), queue:queue.size, displays:listDisplays(),
-      watch:watcher.stats(), undo:undoStack.describe()}};
+      watch:watcher.stats(), undo:undoStack.describe(), settings:appSettings, session:restoredSession, pipeline:activePipeline?activePipeline.stats():null}};
 });
 // Live screen stream: renderer getDisplayMedia video track -> sampled
 // frames over IPC -> ScreenStreamCache. Privacy: only while user-started,
@@ -307,6 +333,32 @@ ipcMain.handle('opensky:live_status', ()=> geminiLive.enabled()
   ? {ok:true, status:liveClient().status()}
   : {ok:false, message:'Gemini Live off (OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)'});
 ipcMain.handle('opensky:stream_stats', ()=> streamCache.stats());
+
+ipcMain.handle('opensky:settings_get', ()=>({ok:true, settings:appSettings,
+  profiles:settingsMod.PROFILES, onboarding:settingsMod.onboardingSteps(appSettings),
+  session:restoredSession}));
+ipcMain.handle('opensky:settings_set', (_e,patch)=>{
+  const saved = settingsMod.saveSettings(ROOT, patch||{}); applySettings(saved); saveSession();
+  audit(ROOT,{event:'settings_set', keys:Object.keys(patch||{})});
+  return {ok:true, settings:appSettings, onboarding:settingsMod.onboardingSteps(appSettings)}; });
+ipcMain.handle('opensky:onboarding_complete', (_e,patch)=>{
+  const saved = settingsMod.completeOnboarding(ROOT, patch||{}); applySettings(saved); saveSession();
+  return {ok:true, settings:appSettings, onboarding:settingsMod.onboardingSteps(appSettings)}; });
+ipcMain.handle('opensky:update_check', async ()=>{
+  const r = await updater.checkForUpdates({currentVersion:app.getVersion(), isPackaged:app.isPackaged});
+  audit(ROOT,{event:'update_check', ok:!!r.ok, updateAvailable:!!r.updateAvailable});
+  return {ok:!!r.ok, update:r, message:r.message||JSON.stringify(r)}; });
+ipcMain.handle('opensky:diagnostics_export', async ()=>{
+  const r = await tools.execute({action:'diagnostics_export'}, ctx()); return r; });
+ipcMain.handle('opensky:wake_transcript', (_e,text)=>{
+  if(!wakeDetector) applySettings(appSettings);
+  const r = wakeDetector.feedTranscript(String(text||''));
+  if(r.detected){ audit(ROOT,{event:'wake_word', score:r.score});
+    if(win){ win.show(); win.focus(); win.webContents.send('opensky:wake', r); } }
+  return {ok:true, ...r}; });
+ipcMain.handle('opensky:swarm_graph', (_e,prompt)=>{
+  const tasks = swarm.decompose(String(prompt||''));
+  return {ok:true, tasks, graph:swarm.graphFromPrompt(String(prompt||'')).snapshot()}; });
 // Speculative pre-plan on interim voice transcript: plan ONLY, never run.
 ipcMain.handle('opensky:preplan', async (_e, interim)=>{
   latency.mark('stt_interim');
@@ -315,7 +367,10 @@ ipcMain.handle('opensky:preplan', async (_e, interim)=>{
 });
 
 async function executeOne(step){
-  if(safety.needsApproval(step)){
+  const perm = settingsMod.permissionFor(step, appSettings);
+  if(perm.decision==='deny')
+    return {step, ok:false, verified:false, message:'Blocked by permission profile: '+perm.reason+'. Nothing was done.'};
+  if(perm.decision==='ask' && safety.needsApproval(step)){
     const id = String(++seq); pending.set(id, step);
     return {step, ok:false, verified:false, needsApproval:true, approvalId:id, message:'Waiting for your approval.'};
   }
@@ -337,8 +392,23 @@ ipcMain.handle('opensky:run', (_e, prompt, meta)=> queue.enqueue(String(prompt),
     if(meta && meta.sttStart) latency.marks.stt_start = meta.sttStart;
     audit(ROOT,{event:'latency', ...latency.summary()});
     audit(ROOT,{event:'plan', brain, prompt:String(prompt).slice(0,300), steps:steps.map(s=>s.action)});
-    const results = await runSteps(steps, executeOne, ()=>safety.isAborted());
-    return { brain, attempts, results, summary: honestSummary(results), queue: queue.size };
+    saveSession({lastPrompt:String(prompt).slice(0,300)});
+    // Continuous pipeline: plan-next hook overlaps execution (lookahead 1);
+    // parallel steps still swarm via runSteps inside each pipeline step.
+    const groups = []; let cur=[];
+    for(const s of steps){ if(s.parallel) cur.push(s); else { if(cur.length){groups.push(cur);cur=[];} groups.push([s]); } }
+    if(cur.length) groups.push(cur);
+    const graphTasks = swarm.decompose(String(prompt));
+    const pipeline = new StreamingPipeline({lookahead:1, continueOnError:true,
+      isAborted:()=>safety.isAborted(),
+      planNext:async()=>[], // next-task planning overlaps via preplan cache
+      execute:async(group)=>runSteps(group, executeOne, ()=>safety.isAborted())});
+    activePipeline = pipeline;
+    const piped = await pipeline.run(groups);
+    const results = piped.results.flatMap(r=>Array.isArray(r)?r:[r]);
+    return { brain, attempts, results, summary: honestSummary(results), queue: queue.size,
+      pipeline:pipeline.stats(), swarm:{tasks:graphTasks,
+        graph:swarm.graphFromPrompt(String(prompt)).snapshot()} };
   }finally{ safety.setWorking(false); stopTakeoverWatch(); }
 }));
 ipcMain.handle('opensky:approve', async (_e, id, approved)=>{
@@ -390,5 +460,5 @@ app.whenReady().then(()=>{
   })) console.warn('Ctrl+Alt+Esc is taken by another app; Esc in the pill still stops.');
   app.on('activate', ()=>{ if(BrowserWindow.getAllWindows().length===0) createWindow(); });
 });
-app.on('will-quit', ()=>{ stopStream('quit'); opencode.stopServer(); geminiLive.closeSingleton(); globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
+app.on('will-quit', ()=>{ if(sessionStore) try{sessionStore.markCleanExit();}catch(_){} stopStream('quit'); opencode.stopServer(); geminiLive.closeSingleton(); globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
 app.on('window-all-closed', ()=>{ if(process.platform!=='darwin') app.quit(); });

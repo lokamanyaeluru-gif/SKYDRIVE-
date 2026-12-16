@@ -20,6 +20,24 @@ function mockOne(p){
     return {action:'list_displays', risk:'low', label:'List displays'};
   if(/watch mode|watch status/.test(low))
     return {action:'watch_status', risk:'low', label:'Watch mode status'};
+  if(/^(settings|show settings|open settings)$/i.test(low.trim())) return {action:'settings_get',risk:'low',label:'Show settings'};
+  if(m=p.match(/^set\s+(provider|model|profile|approval mode|stream fps|wake phrase)\s+(?:to\s+)?(.+)$/i)){
+    const key={'provider':'provider','model':'model','profile':'profile','approval mode':'approvalMode','stream fps':'streamFps','wake phrase':'wakePhrase'}[m[1].toLowerCase()];
+    return {action:'settings_set',patch:{[key]:key==='streamFps'?Number(m[2]):m[2].trim()},risk:'medium',label:'Update settings'}; }
+  if(/^(check for updates|update check|check updates)$/i.test(low.trim())) return {action:'update_check',risk:'low',label:'Check for updates'};
+  if(/^(export diagnostics|diagnostics)$/i.test(low.trim())) return {action:'diagnostics_export',risk:'medium',label:'Export diagnostics'};
+  if(/^(wake word status|wake status)$/i.test(low.trim())) return {action:'wake_status',risk:'low',label:'Wake word status'};
+  if(/^(onboarding|setup wizard|first run setup)$/i.test(low.trim())) return {action:'onboarding_status',risk:'low',label:'Onboarding'};
+  if(m=p.match(/^(?:search memory for|memory search)\s+(.+)$/i)) return {action:'memory_search',query:m[1],risk:'low',label:'Search memory'};
+  if(m=p.match(/^(?:find in home|find home file|locate file)\s+(.+)$/i)) return {action:'find_home_file',query:m[1],risk:'medium',label:'Find file in home'};
+  if(/^(index (my )?files|build file index|refresh file index)$/i.test(low.trim())) return {action:'file_index',refresh:true,risk:'medium',label:'Build home file index'};
+  if(m=p.match(/^browser\s+open\s+(https?:\/\/\S+)$/i)) return {action:'browser_open',url:m[1],risk:'medium',label:'Browser open'};
+  if(/^browser\s+snapshot$/i.test(low.trim())) return {action:'browser_snapshot',risk:'medium',label:'Browser snapshot'};
+  if(m=p.match(/^browser\s+click\s+(.+)$/i)) return {action:'browser_click',ref:m[1].trim(),risk:'medium',label:'Browser click'};
+  if(m=p.match(/^browser\s+fill\s+(\S+)\s+(.+)$/i)) return {action:'browser_fill',ref:m[1],value:m[2],risk:'medium',label:'Browser fill'};
+  if(m=p.match(/^browser\s+press\s+(\S+)$/i)) return {action:'browser_press',key:m[1],risk:'medium',label:'Browser press'};
+  if(/^browser\s+(text|get text)$/i.test(low.trim())) return {action:'browser_text',risk:'medium',label:'Browser text'};
+  if(m=p.match(/^(?:swarm|plan graph)\s*:\s*(.+)$/i)) return {action:'swarm_decompose',instruction:m[1],risk:'low',label:'Swarm task graph'};
   const api = appApis.routeAppApi(p);
   if(api) return {action:'app_api', app:api.app, params:api.params, risk:'high',
     label:`App API: ${api.app}`};

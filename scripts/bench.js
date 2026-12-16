@@ -15,6 +15,12 @@ const audio = require('../src/agent/audio');
 const a11y = require('../src/agent/accessibility');
 const displays = require('../src/agent/displays');
 const { ScreenWatcher } = require('../src/agent/watcher');
+const settingsMod = require('../src/agent/settings');
+const longMemory = require('../src/agent/long-memory');
+const swarm = require('../src/agent/swarm');
+const { overlapSchedule } = require('../src/agent/pipeline');
+const { WakeWordDetector } = require('../src/agent/wakeword');
+const fileIndex = require('../src/agent/file-index');
 
 async function bench(name, n, fn){
   // warmup
@@ -108,6 +114,17 @@ function frame(v){
   rows.push(await bench('watcher ingest (diff+guard)', 200,
     ()=>watcher.ingest(wf[wi++%2], Date.now()+wi*10000)));
 
+  // v0.7: settings permission, memory search, swarm decompose, pipeline, wake, file search
+  rows.push(await bench('permissionFor (profile)', 5000,
+    ()=>settingsMod.permissionFor({action:'read_file'},{approvalMode:'profile',profile:'balanced'})));
+  const memIdx = longMemory.buildIndex(Array.from({length:200},(_,i)=>({id:String(i),source:'m',text:'dark mode gemini vision report '+i})));
+  rows.push(await bench('long-memory search (200 docs)', 1000, ()=>longMemory.searchIndex(memIdx,'dark mode',8)));
+  rows.push(await bench('swarm decompose', 2000, ()=>swarm.decompose('research x in parallel and list files then open example')));
+  rows.push(await bench('pipeline overlapSchedule', 5000, ()=>overlapSchedule({planMs:100,execMs:80,count:10})));
+  const wake = new WakeWordDetector({enabled:true,phrase:'hey opensky'});
+  rows.push(await bench('wake transcript match', 5000, ()=>wake.feedTranscript('hey opensky status')));
+  const entries = Array.from({length:5000},(_,i)=>({name:'report-'+i+'.pdf',path:'/home/docs/report-'+i+'.pdf',dir:'/home/docs',ext:'pdf',size:1,mtime:''}));
+  rows.push(await bench('file-index search (5000 entries)', 200, ()=>fileIndex.searchIndex(entries,'report pdf',20)));
   console.log('\nopensky bench (mock providers, local overhead only)\n');
   console.log('benchmark'.padEnd(52), 'n'.padStart(6), 'total ms'.padStart(10), 'per-op ms'.padStart(10));
   for(const r of rows)

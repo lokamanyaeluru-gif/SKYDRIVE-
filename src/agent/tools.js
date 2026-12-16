@@ -16,6 +16,14 @@ const geminiLive = require('./gemini-live');
 const appApis = require('./app-apis');
 const displays = require('./displays');
 const { inverseFor } = require('./undo');
+const settingsMod = require('./settings');
+const longMemory = require('./long-memory');
+const browserAgent = require('./browser-agent');
+const fileIndex = require('./file-index');
+const swarm = require('./swarm');
+const updater = require('./updater');
+const sessionMod = require('./session');
+const wakeword = require('./wakeword');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -180,6 +188,9 @@ async function execute(step, ctx){
         '\nwatch mode: ' + (ctx.watchStats ? JSON.stringify(ctx.watchStats()) : 'off (OPENSKY_WATCH=1 + stream on; suggestions only, never acts alone)') +
         '\naccessibility grounding: ' + (ctx.a11yStatus || 'optional (OPENSKY_A11Y=1; UIA/AT-SPI/AX snap, vision-only fallback)') +
         '\nundo: ' + (ctx.undoStack ? ctx.undoStack.describe() : 'nothing recorded in this context') +
+        '\nsettings: ' + JSON.stringify(ctx.settings || settingsMod.loadSettings(root, ctx.env).settings) +
+        '\nwake word: ' + JSON.stringify(wakeword.sidecarStatus(ctx.env, ctx.whichFn)) +
+        '\nupdate: ' + JSON.stringify(updater.updateConfig(ctx.env)) +
         '\n' + voice.detect().message};
     }
     case 'observe_screen': {
@@ -361,6 +372,80 @@ async function execute(step, ctx){
           : {ok:false, verified:false, message:'Undo key could not be sent: '+((r&&r.message)||'no hands backend')};
       }
       return {ok:false, verified:false, message:`No inverse recorded for ${item.kind}. Nothing was changed.`};
+    }
+
+    case 'settings_get': {
+      const loaded = ctx.settings ? {settings:ctx.settings, source:'context'} : settingsMod.loadSettings(root, ctx.env);
+      return {ok:true, proof:'settings-read', settings:loaded.settings,
+        onboarding:settingsMod.onboardingSteps(loaded.settings),
+        message:'settings ('+loaded.source+'): '+JSON.stringify(loaded.settings)};
+    }
+    case 'settings_set': {
+      const saved = settingsMod.saveSettings(root, step.patch||{});
+      if(ctx.onSettings) ctx.onSettings(saved);
+      return {ok:true, proof:'settings-write', settings:saved, message:'Settings saved: '+JSON.stringify(saved)};
+    }
+    case 'onboarding_status': {
+      const s = ctx.settings || settingsMod.loadSettings(root, ctx.env).settings;
+      const steps = settingsMod.onboardingSteps(s);
+      return {ok:true, proof:'onboarding-status', onboarding:steps,
+        message:steps.map(x=>(x.done?'✓ ':'○ ')+x.title+' — '+x.hint).join('\n')};
+    }
+    case 'memory_search': {
+      const hits = longMemory.searchMemory(root, step.query||'', step.limit||8);
+      return {ok:true, proof:'memory-search:'+hits.length, hits,
+        message:hits.length?hits.map(h=>`[${h.score}] (${h.source}) ${h.text}`).join('\n'):'No memory matches.'};
+    }
+    case 'remember_long': {
+      const r = longMemory.rememberLong(root, step.text, step.tags);
+      return {ok:true, proof:'long-memory-append', message:String(r&&r.message||r||'Saved to long-term memory.')};
+    }
+    case 'browser_open': case 'browser_snapshot': case 'browser_click':
+    case 'browser_fill': case 'browser_type': case 'browser_press':
+    case 'browser_text': case 'browser_close': {
+      const agent = ctx.browserAgent || browserAgent.createBrowserAgent({env:ctx.env, whichFn:ctx.whichFn, runFn:ctx.browserRunFn});
+      const method = {browser_open:'open',browser_snapshot:'snapshot',browser_click:'click',
+        browser_fill:'fill',browser_type:'type',browser_press:'press',browser_text:'getText',browser_close:'close'}[step.action];
+      const args = {browser_open:[step.url],browser_snapshot:[],browser_click:[step.ref||step.text],
+        browser_fill:[step.ref,step.value],browser_type:[step.ref,step.value||step.text],
+        browser_press:[step.key],browser_text:[step.ref],browser_close:[]}[step.action];
+      const r = await agent[method](...args);
+      return {...r, proof:r.proof||(r.ok?'browser-cli-exit-0':undefined),
+        message:r.message||JSON.stringify(r.elements||r.text||r)};
+    }
+    case 'find_home_file': case 'file_index': {
+      const home = step.home || ctx.home || os.homedir();
+      const r = await fileIndex.findFiles({home, dataRoot:root, query:step.query||'',
+        refresh:!!step.refresh || step.action==='file_index', limit:step.limit||20});
+      const results = r.results||[];
+      return {ok:true, proof:'file-index:'+(r.fromCache?'cache':'built')+':'+results.length,
+        results, index:{total:r.total,truncated:r.truncated,builtAt:r.builtAt,fromCache:r.fromCache},
+        message:results.length?results.map(x=>x.path).join('\n')
+          :`Indexed ${r.total} files under home; no match for "${step.query||''}".`};
+    }
+    case 'swarm_decompose': {
+      const tasks = swarm.decompose(step.instruction||step.text||'');
+      const graph = swarm.graphFromPrompt ? swarm.graphFromPrompt(step.instruction||step.text||'').snapshot()
+        : {nodes:tasks,edges:tasks.flatMap(x=>(x.deps||[]).map(d=>({from:d,to:x.id})))};
+      return {ok:true, proof:'swarm-graph:'+tasks.length, tasks, graph,
+        message:tasks.map(x=>`${x.id}: ${x.label}${x.deps&&x.deps.length?' (after '+x.deps.join(',')+')':''}${x.cursor?' [cursor]':''}`).join('\n')};
+    }
+    case 'update_check': {
+      const r = await updater.checkForUpdates({env:ctx.env, updaterImpl:ctx.updaterImpl,
+        fetchFn:ctx.fetchFn, currentVersion:ctx.currentVersion, packaged:ctx.packaged});
+      return {ok:!!r.ok, proof:r.ok?'update-check':undefined, update:r,
+        message:r.message||JSON.stringify(r)};
+    }
+    case 'diagnostics_export': {
+      const r = sessionMod.exportDiagnostics(root, ctx.diagnosticsExtra||{});
+      return {ok:true, proof:'diagnostics-export', diagnostics:r,
+        message:'Diagnostics exported (telemetry-free, secrets redacted): '+(r.path||JSON.stringify(r))};
+    }
+    case 'wake_status': {
+      const s = ctx.settings || settingsMod.loadSettings(root, ctx.env).settings;
+      const side = wakeword.sidecarStatus(ctx.env, ctx.whichFn);
+      return {ok:true, proof:'wake-status', wake:{enabled:s.wakeWord,phrase:s.wakePhrase,sidecar:side},
+        message:`Wake word ${s.wakeWord?'ON':'OFF (default)'}: "${s.wakePhrase}". Sidecar: ${JSON.stringify(side)}`};
     }
     case 'send': case 'delete': case 'pay': {
       const r = await connectors.runConnector(step, ctx);

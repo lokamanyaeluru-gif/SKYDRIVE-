@@ -20,7 +20,7 @@ function honestSummary(results){
   return parts.join(' ') || 'Nothing ran.';
 }
 // Visual verification hook: ctx.observe() may return {screen_changed,
-// diff_ratio, window_after} (live vision on the laptop build). Here it is
+// diff_ratio, window_after} (live vision). Here it is
 // optional; absence is reported, never invented.
 async function visualCheck(ctx, before){
   if(!ctx || typeof ctx.observe !== 'function')

@@ -29,7 +29,7 @@ class Mutex {
 const cursorMutex = new Mutex();
 const CURSOR_ACTIONS = new Set(['computer_use','browser_act','teach','teach_at','observe_screen']);
 // Run steps: sequential normally; a run of consecutive parallel:true steps
-// runs concurrently (max 4, like the laptop build's swarm semaphore),
+// runs concurrently (max 4),
 // cursor actions still serialise.
 async function runSteps(steps, executeOne, isAborted){
   const results = new Array(steps.length);

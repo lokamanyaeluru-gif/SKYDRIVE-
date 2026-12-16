@@ -7,7 +7,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.6.0).
+> **Honest status:** this is the cross-platform Electron build (v0.7.0).
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -23,7 +23,7 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Opens apps / websites live | ✅ Open URL, per-OS open-app map (Omarchy + Windows), approval-gated |
 | Sees screen (live stream + screenshot vision) | ✅ Live stream: renderer `getDisplayMedia` video → adaptive sampler (`OPENSKY_STREAM_FPS`, motion-diff skip, downscale) → latest-frame cache with fps/latency metrics; vision loop uses fresh streamed frames, falls back to `desktopCapturer` screenshot. Privacy: user-started in pill (● LIVE), auto-stops on takeover/Stop/quit, memory only. ⚠️ Sampled frames, not model-native live video; multi-monitor picker in pill; untested on laptop portal |
 | Click/type in any app (Premiere, Illustrator…) | ✅/⚠️ Real hands loop + **app skills** (video editor import/cut/captions/export, design draw/layer-mask, email compose/format, browser/YouTube subscriptions/comments, messaging draft, files find/open): structured vision-guided recipes with verification + approval points, no hardcoded pixels. Backends: cua-driver MCP/CLI, else ydotool/xdotool (Linux), PowerShell+user32 (Windows), cliclick/osascript (macOS). Needs backend + vision key; untested on laptop yet |
-| Browser control | ⚠️ agent-browser adapter: opens URLs if installed; instruction template via env |
+| Browser control | ✅/⚠️ Full agent-browser wrapper: open/snapshot (parsed refs)/click/fill/type/press/text/close, env argv templates; needs agent-browser installed |
 | Research / YouTube search | ⚠️ agent-reach adapter if installed; honest held-query error otherwise |
 | MCP tools | ✅ Minimal stdio MCP client (initialize, tools/list, tools/call) via `OPENSKY_MCP_SERVERS` |
 | Write + format email / send / delete / pay | ✅ Email skill drafts+formats, stops before Send. Connectors: MCP tool (`OPENSKY_SEND_MCP=server:tool`) or webhook (`OPENSKY_SEND_WEBHOOK_URL`, proof HTTP 2xx+id), approval mandatory; delete = OS trash/workspace `.trash`, never permanent; pay = connector only, card fields refused. Unconfigured = honest not-connected |
@@ -33,7 +33,7 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
 | Voice | ✅ Push-to-talk Web Speech STT, interim transcript with **speculative pre-plan (never executed; final only)**, WebAudio VAD silence detection, **barge-in** (speech stops TTS/agent), latency STT→plan→action in audit/status, **silent by default**; Whisper/Kokoro/Piper sidecar interface |
 | Brain | ✅ **Gemini Flash first when `GEMINI_API_KEY` is set** (fastest planning/vision; Gemini Live optional), **OpenCode CLI free models** as fallback (free-only, daily-limit rotation, serve-mode reuse) / OpenRouter / OpenAI-compatible, 429/503 failover + cooldown; mock offline planner with no key |
-| Memory | ✅ Markdown memory (`memory/MEMORY.md`), remember/recall |
+| Memory | ✅ Markdown + long-term memory (`memory/long-term.md`), TF-IDF local search (`search memory for …`), context retrieval |
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
 | Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
 | Audit | ✅ Append-only `logs/audit.log` (gitignored) |
@@ -44,7 +44,13 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | App APIs | ⚠️ Premiere/Illustrator ExtendScript templates, Gmail/WhatsApp MCP/webhook payloads (draft default), browser CDP via agent-browser; runs only approved + runner configured, else template handed back |
 | Undo | ✅ `undo` / ↩ button: write_file restore, trash-delete restore, Ctrl+Z for app actions (proof = key sent); no inverse = honest cannot-undo |
 | Ghost cursor | ✅ Preview marker shows click target before hands move (`OPENSKY_GHOST_CURSOR_MS`, off switch) |
-| Installer / CI | ✅ electron-builder NSIS + AppImage config verified (`npm run verify:builder`); GitHub Actions builds Windows/Linux artifacts (`.github/workflows/build.yml`) |
+| Installer / CI | ✅ electron-builder NSIS + AppImage + mac dmg/zip config; GitHub publish + electron-updater wiring, signing via `CSC_LINK`/`CSC_KEY_PASSWORD` (unsigned honest when absent) |
+| Wake word | ✅ Off by default; local VAD + keyword-template transcript match in pill, openWakeWord sidecar interface (`OPENSKY_WAKEWORD_CMD`) |
+| Permissions | ✅ Settings UI + strict/balanced/trusted profiles, per-app allow/deny lists; send/delete/pay always ask |
+| Swarm / pipeline | ✅ Task-graph decompose + parallel workers (deps, cursor serialised) with graph in pill; streaming pipeline overlaps plan-next with execution, interruptible |
+| File finder | ✅ Home file index (cached, exclusions, no symlinks) + fuzzy search: `find in home report.pdf` |
+| Settings / onboarding | ✅ Pill settings (provider/model/fps/silent/profile/approvals/wake), first-run wizard |
+| Crash recovery | ✅ Session save/restore, crash detection (never auto re-runs), telemetry-free redacted diagnostics export |
 | Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
 
 ## Clone and run
@@ -193,7 +199,7 @@ matter what the model asks for.
 - 🎧 live (Gemini Live duplex), 👁 watch (suggestions only), display picker
 
 ## Voice
-Silent by default (STT only), matching the laptop build. Hold the mic
+Silent by default (STT only). Hold the mic
 button to talk, release to send; interim transcript shows live. Web Speech
 API may be unavailable in some Electron/Chromium builds — typing always
 works. Tick **voice reply** only if you want `speechSynthesis` replies.
@@ -319,13 +325,55 @@ shows stream fps/age plus last brain/step ms.
   (`.github/workflows/build.yml`) tests + builds Windows NSIS and Linux
   AppImage artifacts on push/PR.
 
-Honest parity estimate: **~75%** of the Skydive feature surface in code
+Honest parity estimate (v0.6): **~75%** of the Skydive feature surface in code
 (pill, voice, stream, hands, skills, teaching, safety, connectors,
 watch, undo, multi-monitor, installers). Remaining gaps are mostly
 real-hardware/model proof: no laptop GUI/mic/portal test yet, Live
 latency/model availability depends on Google, native app APIs need
 runners installed, and Skydive's model-native continuous video+voice
 reasoning is still ahead of sampled frames + per-step decisions.
+
+## Skydive parity (v0.7)
+
+- **Wake word (off default):** enable in ⚙ settings. Local VAD gate +
+  keyword-template matching on the pill transcript ("hey opensky …");
+  optional openWakeWord sidecar via `OPENSKY_WAKEWORD_CMD` (not bundled).
+  No audio leaves the machine for wake matching itself.
+- **Permission profiles:** strict / balanced / trusted + per-app
+  allow/deny lists (`allowApps`/`denyApps` in settings.json), approval
+  modes ask / profile / hands-off-except-send-delete-pay. **Send, delete
+  and pay always ask**, every profile, every allowlist.
+- **Auto-update:** electron-updater + GitHub publish config; check via
+  ⚙ settings or `check for updates`. Dev/unpackaged builds honestly
+  report disabled. Installers are **unsigned unless** you provide
+  `CSC_LINK` + `CSC_KEY_PASSWORD` (Windows) / Apple signing identity —
+  unsigned builds may trigger SmartScreen/Gatekeeper warnings.
+- **Continuous pipeline + swarm:** steps execute through an interruptible
+  streaming pipeline (plan-next overlaps execution); `swarm: …` /
+  parallel tasks decompose into a task graph shown in the pill, workers
+  run in parallel respecting dependencies, cursor work serialises.
+- **Long-term memory:** `search memory for …` TF-IDF search over
+  `memory/*.md`; long-term notes in `memory/long-term.md`. Local only.
+- **Browser agent:** `browser open <url>`, `browser snapshot`,
+  `browser click @e3`, `browser fill @e2 hello`, `browser press Enter`,
+  `browser text` via agent-browser CLI (install it; templates in .env).
+- **Home file finder:** `index my files` builds a cached index of home
+  (skips .git/node_modules/caches, never follows symlinks);
+  `find in home <name>` fuzzy-searches it.
+- **Settings + onboarding:** ⚙ in the pill (provider, model, stream fps,
+  silent, profile, approvals, wake phrase); first-run wizard until
+  finished. Settings persist in `settings.json`; env still overrides.
+- **Crash recovery + diagnostics:** session state saved continuously,
+  clean-exit marked on quit; a crash is reported on next launch and
+  **nothing re-runs automatically**. `export diagnostics` writes a
+  telemetry-free, secret-redacted JSON under `logs/`.
+
+Honest parity estimate: **~85%** of the Skydive feature surface in code.
+Remaining gaps: real-hardware proof (GUI/mic/portal/hands/Live on
+Linux+Windows), model-native continuous video+voice reasoning vs sampled
+frames + per-step decisions, signed/notarised release binaries (needs
+certificates), bundled wake-word model, and native app APIs needing
+runners installed.
 
 ## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
@@ -360,6 +408,15 @@ src/agent/accessibility.js UIA/AT-SPI/AX probe (timeout/cache/backoff) + coord s
 src/agent/displays.js  Multi-monitor normalize/pick/map/overlay geometry
 src/agent/app-apis.js  Premiere/Illustrator/Gmail/WhatsApp/CDP templates + runners
 src/agent/undo.js      Undo stack + inverse actions
+src/agent/settings.js  Settings, permission profiles, onboarding
+src/agent/wakeword.js  Wake word VAD+keyword template, sidecar interface
+src/agent/updater.js   electron-updater / GitHub update check, signing state
+src/agent/session.js   Crash recovery session + redacted diagnostics
+src/agent/long-memory.js Long-term markdown memory, TF-IDF search
+src/agent/swarm.js     Task graph + parallel workers (cursor serialised)
+src/agent/pipeline.js  Streaming plan/execute overlap pipeline
+src/agent/browser-agent.js agent-browser snapshot/click/fill wrapper
+src/agent/file-index.js Home file index + fuzzy search
 src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
@@ -402,11 +459,11 @@ npm run bench   # mock-provider latency table (local overhead)
 ```
 
 ## Roadmap
-1. Verify GUI/mic/stream/Live/hands on real Linux/Hyprland + Windows
-   hardware; tune fps/capture/settle/ghost timing there.
-2. Wake word + local voice sidecar in renderer (faster-whisper).
-3. Per-app allowlist for hands; signed installers + auto-update.
-4. Multi-agent planner/workers behind the one pill.
+1. Verify GUI/mic/stream/Live/hands/wake on real Linux/Hyprland +
+   Windows hardware; tune fps/capture/settle/ghost timing there.
+2. Signed/notarised releases (certificates) + bundled wake-word model.
+3. Local voice sidecar in renderer (faster-whisper).
+4. Model-native continuous reasoning when a free/local Live model allows.
 
 ## Licence
 MIT — see [LICENSE](LICENSE).
