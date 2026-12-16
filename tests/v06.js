@@ -262,7 +262,7 @@ FakeWS.instances = [];
 
   // --- release config ---
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
-  assert.strictEqual(pkg.version, '0.8.0');
+  assert.strictEqual(pkg.version, '0.9.0');
   assert.ok(pkg.build.win.target.includes('nsis'));
   assert.ok(pkg.build.linux.target.includes('AppImage'));
   const wf = fs.readFileSync(path.join(__dirname,'..','.github/workflows/build.yml'),'utf8');

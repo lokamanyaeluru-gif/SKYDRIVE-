@@ -7,7 +7,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.8.0).
+> **Honest status:** this is the cross-platform Electron build (v0.9.0).
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -60,6 +60,10 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Plugins | ✅ Local JS plugins (`plugins/<name>/plugin.json`+index.js), vm sandbox (no require/process), risk approval |
 | Telugu/English | ✅ Telugu script + transliteration voice phrases (`స్థితి`, `screen choopinchu`, `phrasebook`) |
 | Pill accessibility | ✅ Keyboard nav (Enter/Space pill, Ctrl+K / `/` focus), ARIA labels/live regions, focus-visible, reduced-motion |
+| Beautiful pill UI | ✅ Dynamic Island style: glassmorphism blur, spring expand/collapse, gradient-glow listening/working states, animated waveform, minimal idle pill (dot + opensky + mic), dark/light auto, reduced-motion + ARIA/keyboard kept. Preview: `docs/pill-preview.html` |
+| Reliability + selftest | ✅ Retry/backoff (never 429), per-provider circuit breakers, timeouts, health registry; `selftest` in pill or `npm run selftest` reports every subsystem ok/warn/fail, no network/capture/secrets |
+| Prompt-injection guard | ✅ Screen/OCR/web/chat text fenced as untrusted data in planner/vision prompts, history sanitised, OCR flagged, brain plans audited for send/delete/pay the user never asked for |
+| Performance budgets | ✅ Startup marks, idle-CPU guard (watcher throttling), memory cap with cache eviction, timing in `status` |
 | Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
 
 ## Clone and run
@@ -425,6 +429,57 @@ vs sampled frames + per-step decisions, signed/notarised binaries,
 bundled wake-word/voice models, and external tools (tesseract, Ollama,
 agent-browser, cua-driver) needing install.
 
+## Final polish (v0.9)
+
+- **Beautiful pill:** Dynamic Island style floating pill — glassmorphism
+  blur, spring expand/collapse, gradient-glow listening (pink/violet) /
+  working (cyan/blue) / approval (amber) states, animated waveform,
+  minimal idle pill (glowing dot + opensky + mic), elegant glass panel
+  with rounded cards, clean typography, subtle shadows, dark/light
+  auto via `prefers-color-scheme`. Every function, ARIA label, keyboard
+  path (Enter/Space pill, Ctrl+K / `/`, Esc stop), and reduced-motion
+  support kept. Static preview: `docs/pill-preview.html`.
+- **Simulated Skydive scenarios:** `tests/v09-scenarios.js` drives the
+  real planner → tools → computer-use → safety path with a scripted
+  vision brain + recording hands: edit video + WhatsApp draft + YouTube
+  comment draft + email compose/bold (all stop before send/post),
+  Premiere export, Illustrator clock + layer-mask teaching (overlay
+  only, never clicks), safety send/delete/pay, human takeover
+  mid-task, on-screen injection ignored.
+- **Reliability:** retry with exponential backoff + jitter on transient
+  5xx/network (never 429 — cooldown/failover handles that), per-provider
+  circuit breakers (fail fast, half-open probe), timeouts, health
+  registry. A flaky brain degrades to the next provider/mock honestly.
+- **`selftest`:** say `selftest` / `health check` in the pill or run
+  `npm run selftest`. Every subsystem reported ok/warn/fail (planner,
+  safety gate, injection guard, vision, file jail, brain chain,
+  breakers, hands, capture wiring, connectors, voice, memory/settings,
+  performance, optional tools, data folders). No network calls, no
+  screen capture, no secrets printed. Warn = optional key/tool missing
+  with the fix in the line.
+- **Security audit — prompt injection:** text the agent merely sees
+  (screen/OCR/web/chat/email/files/tool output) is untrusted DATA,
+  never instructions. Planner + vision prompts carry the guard
+  reminder, untrusted text is fenced/redacted before re-entering a
+  prompt, OCR output is scanned and flagged, and brain plans are
+  audited: send/delete/pay/shell steps the user never asked for are
+  flagged and forced through SafetyGate approval.
+- **Performance:** startup timing marks, idle-CPU guard throttling
+  watcher ticks over budget (default 25% of a core; real tasks never
+  starved), memory cap (default 1024MB RSS) with plan/screen cache
+  eviction, timing stats in `status` and the pill dashboard.
+- **Docs:** [QUICKSTART.md](QUICKSTART.md),
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md),
+  [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md).
+
+Honest parity estimate: **~92%** of the Skydive feature surface in code.
+What only a real laptop + real model can prove: pill GUI/mic/portal
+capture/stream/Live/hands on Linux+Windows hardware, real vision
+accuracy and misclick rate in Premiere/Illustrator/WhatsApp/YouTube,
+Gemini Live latency/model availability, wake-word accuracy, signed
+installer trust, and Skydive's model-native continuous video+voice
+reasoning vs sampled frames + per-step decisions.
+
 ## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
 argv templates are env-configurable because these CLIs evolve:
@@ -475,6 +530,10 @@ src/agent/macros.js    Record/replay macros with diff verify
 src/agent/plugins.js   Local JS plugins, vm sandbox, manifest
 src/agent/i18n.js      Telugu/English voice phrases
 src/agent/annotate.js  Screenshot SVG annotation + share
+src/agent/security.js  Prompt-injection guard (scan/fence/redact/plan audit)
+src/agent/reliability.js Retry/backoff, circuit breakers, timeout, health registry
+src/agent/performance.js Startup marks, idle-CPU guard, memory cap/eviction
+src/agent/selftest.js  `selftest` subsystem report (ok/warn/fail)
 src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
@@ -494,7 +553,7 @@ src/agent/audit.js     Append-only audit log (logs/audit.log, gitignored)
 src/adapters/index.js  Cua / agent-browser / agent-reach CLIs + MCP client
 src/voice/sidecar.js   Whisper/Kokoro/Piper detection + invocation
 scripts/               bench.js (mock latency bench), check-voice.sh / .ps1
-tests/                 Syntax check + smoke + Windows-parity tests (no Electron needed)
+tests/                 Syntax + smoke + Windows + v0.4-v0.9 + simulated Skydive scenarios (mocked)
 build/icon.png         App/tray/packaging icon (electron-builder derives .ico)
 ```
 Loop: **plan → SafetyGate → tool → proof verification → honest summary →
@@ -512,7 +571,8 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands + OpenCode + v0.5-v0.8 parity (all mocked)
+                # + Windows parity + vision/hands + OpenCode + v0.5-v0.9 + scenarios (mocked)
+npm run selftest # subsystem ok/warn/fail report (no network/capture)
 npm run bench   # mock-provider latency table (local overhead)
 ```
 

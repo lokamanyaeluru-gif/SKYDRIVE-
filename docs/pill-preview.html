@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>opensky pill preview (v0.9)</title>
+<link rel="stylesheet" href="../src/renderer/styles.css">
+<style>
+  body{padding:36px;background:
+    radial-gradient(900px 500px at 15% 10%,rgba(100,210,255,.55),transparent 60%),
+    radial-gradient(800px 520px at 85% 20%,rgba(191,90,242,.50),transparent 60%),
+    radial-gradient(700px 600px at 50% 95%,rgba(255,55,95,.38),transparent 60%),
+    linear-gradient(160deg,#101827,#1b1030 55%,#0b1220);min-height:100vh}
+  .stage{max-width:460px;margin:0 auto;display:flex;flex-direction:column;gap:26px}
+  .cap{color:rgba(255,255,255,.75);font:600 12px system-ui;letter-spacing:.14em;
+       text-transform:uppercase;text-align:center;margin-bottom:-14px}
+  #panel{height:auto}
+</style></head>
+<body data-state="listening">
+<div class="stage">
+  <div class="cap">Idle — minimal pill</div>
+  <div id="pill" role="button" tabindex="0" aria-label="opensky agent, activate to open panel" aria-expanded="false">
+    <span id="orb"><span id="dot" class="idle"></span></span>
+    <span id="pillText"><span id="pillLabel">opensky</span><span id="pillState">idle</span></span>
+    <span id="wave"><i></i><i></i><i></i><i></i><i></i></span>
+    <span id="pillMic">🎙</span><span id="chev">▾</span>
+  </div>
+  <div class="cap">Listening — gradient glow + waveform</div>
+  <div id="pill" role="button" tabindex="0" aria-label="opensky agent, activate to open panel" aria-expanded="true">
+    <span id="orb"><span id="dot" class="listening"></span></span>
+    <span id="pillText"><span id="pillLabel">opensky</span><span id="pillState">listening</span></span>
+    <span id="wave"><i></i><i></i><i></i><i></i><i></i></span>
+    <span id="pillMic">🎙</span><span id="chev">▾</span>
+  </div>
+  <div class="cap">Expanded panel — glass card</div>
+  <main id="panel" role="region" aria-label="opensky panel">
+    <header><span id="brandOrb"></span>
+      <span id="brand"><strong>opensky</strong><small>say the word — I’ll do it</small></span>
+      <span id="state" class="chip">working</span>
+      <button id="stopBtn" aria-label="Emergency stop">■ Stop</button></header>
+    <div id="dash">stream: 8/8 fps · frame age 42ms · brain 812ms</div>
+    <div id="log">
+      <div class="msg me">edit the video, import 1875 and add captions</div>
+      <div class="msg">✓ Done (vision-confirmed): export complete — 5 actions, each screen-diff verified. I stopped before sharing, as always.</div>
+      <div class="msg">⏸ Message to Karan drafted — needs your approval before sending.</div>
+    </div>
+    <div id="row">
+      <button id="micBtn" class="listening" aria-label="Hold to talk">🎙</button>
+      <input id="input" aria-label="Tell opensky what to do" placeholder="Say the word…">
+      <button id="sendBtn" aria-label="Run task">Do it</button>
+    </div>
+    <p class="hint">Esc = stop · move mouse while working = you take over · send/delete/pay always ask</p>
+  </main>
+</div>
+</body></html>

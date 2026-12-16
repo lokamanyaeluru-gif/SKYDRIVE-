@@ -27,6 +27,11 @@ const updater = require('./agent/updater');
 const { WakeWordDetector } = require('./agent/wakeword');
 const { StreamingPipeline } = require('./agent/pipeline');
 const swarm = require('./agent/swarm');
+const performanceMod = require('./agent/performance');
+performanceMod.mark('main_loaded');
+const idleGuard = new performanceMod.IdleCpuGuard({budget:Number(process.env.OPENSKY_IDLE_CPU_BUDGET||0.25)});
+performanceMod.registerEvictor('plan-cache', ()=>providers._planCache.clear());
+performanceMod.registerEvictor('screen-cache', ()=>screenCache.clear());
 let appSettings = settingsMod.DEFAULT_SETTINGS;
 let sessionStore = null, restoredSession = null, wakeDetector = null, activePipeline = null;
 function applySettings(s){ appSettings = settingsMod.validateSettings(s);
@@ -82,7 +87,7 @@ function createWindow(){
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   if(process.platform!=='win32') win.setVisibleOnAllWorkspaces(true, {visibleOnFullScreen:true});
-  win.once('ready-to-show', ()=>win.show());
+  win.once('ready-to-show', ()=>{ performanceMod.mark('pill_visible'); win.show(); });
   win.on('closed', ()=>{ win=null; });
   win.loadFile(path.join(__dirname,'renderer','index.html'));
 }
@@ -271,7 +276,7 @@ ipcMain.handle('opensky:status', async ()=>{
   return {...r, queue: queue.size, working: safety.isWorking(),
     dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), brain:providers.configuredProviders(), opencode:r.opencode||null,
       working:safety.isWorking(), queue:queue.size, displays:listDisplays(),
-      watch:watcher.stats(), undo:undoStack.describe(), settings:appSettings, session:restoredSession, pipeline:activePipeline?activePipeline.stats():null}};
+      watch:watcher.stats(), performance:{startup:performanceMod.startupStats(), memory:performanceMod.memoryStats(), idle:idleGuard.stats()}, undo:undoStack.describe(), settings:appSettings, session:restoredSession, pipeline:activePipeline?activePipeline.stats():null}};
 });
 // Live screen stream: renderer getDisplayMedia video track -> sampled
 // frames over IPC -> ScreenStreamCache. Privacy: only while user-started,
@@ -286,7 +291,10 @@ ipcMain.handle('opensky:stream_frame', async (_e, frame)=>{
   const r = streamCache.ingest(frame||{});
   if(r.accept && r.frame){
     // Continuous watch: advisory suggestions only, never acts alone.
-    watcher.ingest(r.frame).catch(()=>{});
+    // Idle-CPU guard: skip watcher ticks if our own CPU is over budget.
+    if(idleGuard.allowIdleWork(safety.isWorking()))
+      watcher.ingest(r.frame).catch(()=>{});
+    performanceMod.enforceMemoryCap(process.env);
   }
   return {accept:r.accept, reason:r.reason, stats:r.stats||streamCache.stats()};
 });
@@ -441,7 +449,8 @@ app.on('second-instance', ()=>{ if(win){ win.show(); win.focus(); } });
 if(process.platform==='win32') app.setAppUserModelId('io.opensky.app');
 
 app.whenReady().then(()=>{
-  initDataRoot();
+  performanceMod.mark('electron_ready');
+  initDataRoot(); performanceMod.mark('data_root_ready');
   // getDisplayMedia in renderer -> primary screen source (stream).
   try{
     session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb)=>{

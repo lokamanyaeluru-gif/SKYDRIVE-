@@ -1,36 +1,44 @@
-<!doctype html><html><head><meta charset="utf-8"><title>opensky</title><link rel="stylesheet" href="styles.css"></head>
-<body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>opensky</title><link rel="stylesheet" href="styles.css"></head>
+<body data-state="idle">
 <div id="pill" title="opensky — click to open" role="button" tabindex="0" aria-label="opensky agent, activate to open panel" aria-expanded="false">
-  <span id="dot" class="idle"></span><span id="pillLabel">opensky · idle</span><span id="chev">▾</span>
+  <span id="orb" aria-hidden="true"><span id="dot" class="idle"></span></span>
+  <span id="pillText"><span id="pillLabel">opensky</span><span id="pillState">idle</span></span>
+  <span id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+  <span id="pillMic" aria-hidden="true">🎙</span>
+  <span id="chev" aria-hidden="true">▾</span>
 </div>
 <main id="panel" hidden role="region" aria-label="opensky panel">
-  <header><strong>opensky</strong><span id="state">idle</span>
-    <button id="stopBtn" aria-label="Emergency stop" title="Emergency stop (Esc)">■ Stop</button></header>
+  <header>
+    <span id="brandOrb" aria-hidden="true"></span>
+    <span id="brand"><strong>opensky</strong><small>say the word — I’ll do it</small></span>
+    <span id="state" class="chip">idle</span>
+    <button id="stopBtn" aria-label="Emergency stop" title="Emergency stop (Esc)">■ Stop</button>
+  </header>
   <div id="dash" title="Stream fps · latency · provider/backend via status">stream: off · latency: —</div>
   <div id="transcript" aria-live="polite" title="Live transcript"></div>
   <div id="row2">
-    <label>display <select id="displaySel" title="Capture/stream display"></select></label>
-    <button id="watchBtn" title="Watch mode: suggest on relevant screen changes, never act alone">👁 watch</button>
-    <button id="liveBtn" title="Gemini Live full duplex (needs OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)">🎧 live</button>
-    <button id="settingsBtn" title="Settings, profiles, wake word, updates">⚙ settings</button>
-    <button id="undoBtn" title="Undo last action where possible">↩ undo</button>
+    <label class="chipBtn">display <select id="displaySel" title="Capture/stream display"></select></label>
+    <button id="watchBtn" class="chipBtn" title="Watch mode: suggest on relevant screen changes, never act alone">👁 watch</button>
+    <button id="liveBtn" class="chipBtn" title="Gemini Live full duplex (needs OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)">🎧 live</button>
+    <button id="settingsBtn" class="chipBtn" title="Settings, profiles, wake word, updates">⚙ settings</button>
+    <button id="undoBtn" class="chipBtn" title="Undo last action where possible">↩ undo</button>
   </div>
-  <section id="onboarding" hidden><strong>First-run setup</strong><div id="onboardSteps"></div>
+  <section id="onboarding" class="card" hidden><strong>First-run setup</strong><div id="onboardSteps"></div>
     <button id="onboardDone">Finish setup</button></section>
-  <section id="settingsPanel" hidden><strong>Settings</strong>
+  <section id="settingsPanel" class="card" hidden><strong>Settings</strong>
     <label>provider <select id="setProvider"><option>auto</option><option>gemini</option><option>opencode</option><option>openrouter</option><option>openai-compatible</option><option>mock</option></select></label>
     <label>model <input id="setModel" placeholder="provider default"></label>
     <label>stream fps <input id="setFps" type="number" min="1" max="30"></label>
     <label>profile <select id="setProfile"><option>strict</option><option>balanced</option><option>trusted</option></select></label>
     <label>approvals <select id="setApproval"><option value="ask">ask</option><option value="profile">profile</option><option value="never-send-delete-pay">hands-off except send/delete/pay</option></select></label>
-    <label><input type="checkbox" id="setSilent"> silent (no voice reply)</label>
-    <label><input type="checkbox" id="setWake"> wake word</label>
+    <label class="check"><input type="checkbox" id="setSilent"> silent (no voice reply)</label>
+    <label class="check"><input type="checkbox" id="setWake"> wake word</label>
     <label>wake phrase <input id="setWakePhrase"></label>
-    <div><button id="settingsSave">Save settings</button>
+    <div class="btnRow"><button id="settingsSave">Save settings</button>
     <button id="updateBtn">Check updates</button>
     <button id="diagBtn">Export diagnostics</button></div>
   </section>
-  <div id="swarmGraph" hidden></div>
+  <div id="swarmGraph" class="card" hidden></div>
   <div id="log" aria-live="polite" role="log" aria-label="opensky results"></div>
   <div id="row">
     <button id="micBtn" aria-label="Hold to talk" title="Hold to talk (push-to-talk), release to send">🎙</button>
@@ -44,6 +52,6 @@
 </main>
 <div id="modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="modalText"><div id="card">
   <h3>Approval needed</h3><p id="modalText"></p>
-  <div><button id="denyBtn">No, don't</button><button id="allowBtn">Yes, do it</button></div>
+  <div class="btnRow"><button id="denyBtn">No, don't</button><button id="allowBtn">Yes, do it</button></div>
 </div></div>
 <script src="app.js"></script></body></html>

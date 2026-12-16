@@ -2,14 +2,18 @@
 const $ = (id)=>document.getElementById(id);
 let expanded=false, approvalQueue=[], working=false, recognizer=null;
 let streamOn=false, streamTrack=null, streamTimer=null, vadStream=null, vadTimer=null, sttStart=0, preplanTimer=null;
-function setState(s){ $('state').textContent=s; $('pillLabel').textContent='opensky · '+s; $('dot').className=s; }
+function setState(s){ $('state').textContent=s; $('pillLabel').textContent='opensky';
+  if($('pillState')) $('pillState').textContent=s;
+  document.body.dataset.state=s; $('dot').className=s;
+  $('micBtn').classList.toggle('listening', s==='listening'); }
 function log(text, me){ const d=document.createElement('div'); d.className='msg'+(me?' me':''); d.textContent=text; $('log').appendChild(d); $('log').scrollTop=1e9; }
 // Silent by default: only speak if the user ticked "voice reply".
 function speak(text){ if(!$('tts').checked || !window.speechSynthesis) return;
   speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(String(text).slice(0,300))); }
 async function toggle(force){
   expanded = force!==undefined ? force : !expanded;
-  $('panel').hidden=!expanded; $('pill').setAttribute('aria-expanded',String(expanded)); $('chev').textContent=expanded?'▴':'▾';
+  $('panel').hidden=!expanded; document.body.classList.toggle('expanded',expanded);
+  $('pill').setAttribute('aria-expanded',String(expanded)); $('chev').textContent='▾';
   await window.opensky.resize(expanded); if(expanded) $('input').focus();
 }
 $('pill').addEventListener('click', ()=>toggle());

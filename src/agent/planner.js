@@ -19,6 +19,8 @@ function mockOne(p){
     return {action:'undo_last', risk:'medium', label:'Undo last action'};
   if(/^(list displays|displays|monitors|list monitors)$/i.test(low.trim()))
     return {action:'list_displays', risk:'low', label:'List displays'};
+  if(/^(selftest|self test|health check|healthcheck|diagnose|run diagnostics)$/i.test(low.trim()))
+    return {action:'selftest', risk:'low', label:'Self-test all subsystems'};
   if(/watch mode|watch status/.test(low))
     return {action:'watch_status', risk:'low', label:'Watch mode status'};
   if(/^(settings|show settings|open settings)$/i.test(low.trim())) return {action:'settings_get',risk:'low',label:'Show settings'};
