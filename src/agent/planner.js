@@ -5,9 +5,19 @@
 // "open X and then list files", "in the meantime research Y" (parallel).
 const safety = require('./safety');
 const providers = require('./providers');
+const skills = require('./skills');
 
 function mockOne(p){
   const low = p.toLowerCase(); let m;
+  if(/^(next|next step)$/i.test(p)) return {action:'teach_next', risk:'low', label:'Teaching: next step'};
+  if(/^(back|previous|previous step)$/i.test(p)) return {action:'teach_back', risk:'low', label:'Teaching: previous step'};
+  if(m = p.match(/teach me\s+(?:where\s+)?(.+)/i))
+    return {action:'teach_at', instruction:m[1], text:m[1], risk:'medium', label:`Teach: ${m[1]}`};
+  const routed = skills.routeSkill(p);
+  if(routed) return {action:'app_skill', skill:routed.skill, title:routed.title,
+    params:routed.params, instruction:routed.instruction,
+    approvalPoints:routed.approvalPoints, verify:routed.verify,
+    max_steps:20, risk:'high', label:`Skill: ${routed.title}`};
   const danger = safety.classify(p);
   if(danger) return {action:danger, risk:'high', text:p, label:`${danger}: ${p}`};
   if(m = p.match(/open\s+(https?:\/\/\S+)/i)) return {action:'open_url', url:m[1], risk:'low', label:`Open ${m[1]}`};

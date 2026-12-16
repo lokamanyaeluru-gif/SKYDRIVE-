@@ -15,12 +15,12 @@
     "check": "node tests/check-syntax.js",
     "dev": "electron . --dev",
     "start": "electron .",
-    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js",
+    "test": "node tests/smoke.js && node tests/windows.js && node tests/vision-hands.js && node tests/v04.js",
     "pack": "electron-builder --dir",
     "dist:win": "electron-builder --win nsis",
     "dist:linux": "electron-builder --linux AppImage"
   },
-  "version": "0.3.0",
+  "version": "0.4.0",
   "build": {
     "appId": "com.lokamanya.opensky",
     "productName": "opensky",

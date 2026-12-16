@@ -7,6 +7,9 @@ const hands = require('./hands');
 const vision = require('./vision');
 const providers = require('./providers');
 const { runComputerUse } = require('./computer-use');
+const skills = require('./skills');
+const connectors = require('./connectors');
+const teaching = require('./teaching');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -154,6 +157,9 @@ async function execute(step, ctx){
       return {ok:true, proof:'status-check', message: s.message + '\n' + hb.message +
         '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY)') +
         '\nscreen capture: ' + (typeof ctx.observe==='function' ? 'wired (Electron desktopCapturer)' : 'not wired in this context') +
+        '\nconnectors:\n' + connectors.connectorStatus(ctx.env) +
+        '\nscreen stream: ' + (ctx.streamStats ? JSON.stringify(ctx.streamStats()) : 'not active (start it in the pill)') +
+        '\nlatency: ' + (ctx.latency ? JSON.stringify(ctx.latency()) : 'no voice task yet') +
         '\n' + voice.detect().message};
     }
     case 'observe_screen': {
@@ -242,8 +248,46 @@ async function execute(step, ctx){
       return {ok:true, proof:'overlay-shown:vision@'+a.x+','+a.y, brain:decision.brain,
         message:`Teaching overlay at norm1000 ${a.x},${a.y}: ${a.reason||step.instruction||''} (guidance only, nothing clicked)`};
     }
+    case 'app_skill': {
+      const built = step.instruction && step.skill
+        ? {skill:step.skill, instruction:step.instruction, title:step.title||step.skill,
+           approvalPoints:step.approvalPoints||[], verify:step.verify||''}
+        : skills.buildSkillInstruction(step.skill, step.params||{}, step.text||step.skill||'');
+      if(!built) return {ok:false, message:`Unknown app skill: ${step.skill}. Known: ${Object.keys(skills.SKILLS).join(', ')}`};
+      const r = await runComputerUse(
+        {action:'computer_use', instruction:built.instruction,
+         max_steps: step.max_steps || 20}, ctx);
+      return {...r, skill:built.skill,
+        message:`[${built.title}] ${r.message}`};
+    }
+    case 'teach_sequence': {
+      const seq = teaching.sequenceFromPoints(step.steps||step.points||[], step.title||step.instruction);
+      if(!seq.length) return {ok:false, message:'teach_sequence needs at least one vision point. Nothing was shown.'};
+      if(ctx.teachSequence) ctx.teachSequence(seq);
+      else if(ctx.showTeachOverlay){ const q=seq.overlayQuery(); ctx.showTeachOverlay(q.text, Number(q.x), Number(q.y), q); }
+      return {ok:true, proof:'teaching-sequence:'+seq.length+'-steps',
+        message: seq.summary() + '. Say "next" / "back" to move through it.'};
+    }
+    case 'teach_next': case 'teach_back': {
+      if(!ctx.teachNav) return {ok:false, message:'No teaching sequence is active. Nothing was shown.'};
+      const cur = ctx.teachNav(step.action==='teach_next' ? 'next' : 'back');
+      if(!cur) return {ok:false, message:'Teaching sequence ended. Nothing was clicked.'};
+      return {ok:true, proof:'teaching-step:'+(cur.index+1),
+        message:`Teaching step ${cur.index+1}: ${cur.text} (guidance only, nothing clicked)`};
+    }
+    case 'find_file': {
+      // Workspace + configured Downloads (OPENSKY_DOWNLOADS_DIR), name search.
+      const roots = [workspaceRoot(root, ctx.env)];
+      const dl = (ctx.env||process.env).OPENSKY_DOWNLOADS_DIR;
+      if(dl) roots.push(path.resolve(dl));
+      const hits = [];
+      for(const r of roots){ try{ hits.push(...searchFiles(r, step.query||step.file||'').map(h=>path.join(r,h.replace(/^\[dir\] /,'')))); }catch(_){} }
+      return {ok:true, proof:'fs-search:'+roots.length+'-roots',
+        message: hits.length ? hits.slice(0,20).join('\n')
+          : `No file matching "${step.query||step.file}" in workspace${dl?' or Downloads':''}. Set OPENSKY_DOWNLOADS_DIR to search Downloads.`};
+    }
     case 'send': case 'delete': case 'pay':
-      return {ok:false, message:`"${step.action}" was approved, but no send/delete/pay connector is wired in this build. Nothing was sent/deleted/paid.`};
+      return connectors.runConnector(step, ctx);
     default: return {ok:false, message:`Unknown action: ${step.action}`};
   }
 }

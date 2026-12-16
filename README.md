@@ -8,7 +8,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 (games / college / editing). MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.3.0).
+> **Honest status:** this is the cross-platform Electron build (v0.4.0).
 > It is **not** OpenAI Skydive, and it is **not** Lokamanya's far-ahead
 > laptop build (`~/projects/opensky`: Quickshell Dynamic Island, silent
 > Deepgram/Groq STT, live vision, cua-driver MCP, swarm). This repo is the
@@ -24,17 +24,17 @@ Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 | Talk, it does the task hands-off | ✅ Push-to-talk (hold mic) + text; multi-step plan → tools → verified summary |
 | Chained / "in the meantime" tasks | ✅ FIFO task queue; parallel swarm steps (max 4), cursor actions serialised by mutex |
 | Opens apps / websites live | ✅ Open URL, per-OS open-app map (Omarchy + Windows), approval-gated |
-| Sees screen (screenshot-first vision) | ✅ `observe_screen` via Electron `desktopCapturer` (primary display, HiDPI scale, in-memory cache, visual diff); vision brain Gemini/OpenRouter/OpenAI-compatible, mock honestly has no vision. Not a video stream — one frame per step |
-| Click/type in any app (Premiere, Illustrator…) | ✅/⚠️ Real hands loop: move/click/double/right/drag/scroll/type/press/hotkey via cua-driver MCP/CLI, else ydotool/xdotool (Linux), PowerShell+user32 (Windows built-in), cliclick/osascript (macOS). Needs a backend + vision key; honest error if missing. Untested on Lokamanya's laptop yet |
+| Sees screen (live stream + screenshot vision) | ✅ Live stream: renderer `getDisplayMedia` video → adaptive sampler (`OPENSKY_STREAM_FPS`, motion-diff skip, downscale) → latest-frame cache with fps/latency metrics; vision loop uses fresh streamed frames, falls back to `desktopCapturer` screenshot. Privacy: user-started in pill (● LIVE), auto-stops on takeover/Stop/quit, memory only. ⚠️ Sampled frames, not model-native live video; primary display; untested on laptop portal |
+| Click/type in any app (Premiere, Illustrator…) | ✅/⚠️ Real hands loop + **app skills** (video editor import/cut/captions/export, design draw/layer-mask, email compose/format, browser/YouTube subscriptions/comments, messaging draft, files find/open): structured vision-guided recipes with verification + approval points, no hardcoded pixels. Backends: cua-driver MCP/CLI, else ydotool/xdotool (Linux), PowerShell+user32 (Windows), cliclick/osascript (macOS). Needs backend + vision key; untested on laptop yet |
 | Browser control | ⚠️ agent-browser adapter: opens URLs if installed; instruction template via env |
 | Research / YouTube search | ⚠️ agent-reach adapter if installed; honest held-query error otherwise |
 | MCP tools | ✅ Minimal stdio MCP client (initialize, tools/list, tools/call) via `OPENSKY_MCP_SERVERS` |
-| Write + format email | ✅ Brain drafts; **send always asks first**, and no send connector is wired, so nothing is ever sent silently |
-| Teaching: draws on screen | ✅ `teach_at`: screenshot → vision points → click-through overlay at norm1000 coordinates (`teach me where Export is`); guidance only, no clicking |
+| Write + format email / send / delete / pay | ✅ Email skill drafts+formats, stops before Send. Connectors: MCP tool (`OPENSKY_SEND_MCP=server:tool`) or webhook (`OPENSKY_SEND_WEBHOOK_URL`, proof HTTP 2xx+id), approval mandatory; delete = OS trash/workspace `.trash`, never permanent; pay = connector only, card fields refused. Unconfigured = honest not-connected |
+| Teaching: draws on screen | ✅ `teach_at` + teaching sequences: ordered ring/box/arrow/highlight overlay steps from vision coords, `next`/`back` navigation, step counter; guidance only, no clicking |
 | Stops & asks before send/delete/pay | ✅ SafetyGate approval modal: send/delete/pay/shell/app/file-write/read/search/computer-use/browser |
 | Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
-| Voice | ✅ Web Speech STT (where Chromium supports it), interim transcript, **silent by default (no TTS)**; optional voice reply toggle; Whisper/Kokoro/Piper sidecar interface + check scripts |
+| Voice | ✅ Push-to-talk Web Speech STT, interim transcript with **speculative pre-plan (never executed; final only)**, WebAudio VAD silence detection, **barge-in** (speech stops TTS/agent), latency STT→plan→action in audit/status, **silent by default**; Whisper/Kokoro/Piper sidecar interface |
 | Brain | ✅ Gemini / OpenRouter / OpenAI-compatible with 429/503 failover + cooldown; mock offline planner with no key |
 | Memory | ✅ Markdown memory (`memory/MEMORY.md`), remember/recall |
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
@@ -134,8 +134,11 @@ matter what the model asks for.
 - `write notes.txt: hello opensky` → approval → jailed write, byte-count proof
 - `remember I use Omarchy for building, Windows for games`
 - `teach me layer masks` → teaching overlay
-- `send a message to Karan` → approval modal; approving still sends nothing
-  (no connector wired) — honestly reported, never faked
+- `message Karan on whatsapp saying I am testing opensky` → messaging skill
+  (drafts, stops before send); `send a message to Karan` → approval modal,
+  then MCP/webhook connector if configured, else honest not-connected
+- Click **▶ stream** in the pill → ● LIVE stream; `status` shows stream
+  fps/latency + connector state; takeover/Stop auto-stops the stream
 - `run echo hello` → approval → allowlisted shell only
 - While a task works: move the mouse / press Esc → it lets go
 
@@ -227,7 +230,12 @@ src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
 src/agent/vision.js    norm1000 mapping, frame cache, visual diff, action parsing
 src/agent/hands.js     Gestures via cua MCP/CLI, ydotool/xdotool, PowerShell+user32, cliclick
-src/agent/computer-use.js Screenshot-first loop: observe→decide→approve→act→diff-proof
+src/agent/computer-use.js Vision loop: stream/screenshot→decide→approve→act→diff-proof
+src/agent/stream.js    Live-stream sampler/cache: fps, motion skip, latency metrics
+src/agent/voice-loop.js VAD, barge-in, latency tracker, speculative pre-plan
+src/agent/skills.js    App-skill recipes (video/design/email/browser/messaging/files)
+src/agent/connectors.js Send/delete/pay: MCP/webhook/trash, approval + proof
+src/agent/teaching.js  Teaching sequences (ring/box/arrow/highlight, next/back)
 src/agent/safety.js    SafetyGate classification + takeover/stop state
 src/agent/verify.js    Proof-only verification, honest summary, visual hook
 src/agent/memory.js    Markdown memory (memory/MEMORY.md)
@@ -258,14 +266,16 @@ npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters
 ```
 
 ## Roadmap
-1. True live video stream (vs screenshot-per-step) for Skydive speed;
-   multi-monitor capture; per-app allowlist for hands.
-2. Verify vision+hands GUI on real Omarchy/Hyprland + Windows; tune
-   capture size/settle time on the RTX 4050 laptop.
-3. Gmail/WhatsApp connectors — send still asks first.
-4. Local voice sidecar wired into the renderer (faster-whisper + VAD),
-   wake word, Hyprland layer-shell pill.
-5. Multi-agent planner/workers behind the one pill; verify GUI on real Windows.
+1. Verify stream+vision+hands GUI on real Omarchy/Hyprland + Windows;
+   tune stream fps/capture/settle on the RTX 4050 laptop; multi-monitor.
+2. Model-native live video/voice streaming (Gemini Live / Realtime) —
+   current stream is sampled frames to a vision model, so real latency
+   depends on provider/model, not just this code.
+3. Native app APIs where available (Premiere/Illustrator scripting,
+   Gmail/WhatsApp connectors) instead of vision-only skills.
+4. Local voice sidecar in renderer (faster-whisper), wake word,
+   Hyprland layer-shell pill, per-app allowlist for hands.
+5. Multi-agent planner/workers behind the one pill.
 
 ## Licence
 MIT — see [LICENSE](LICENSE).

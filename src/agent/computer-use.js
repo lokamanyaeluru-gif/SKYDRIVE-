@@ -16,9 +16,17 @@ async function runComputerUse(step, ctx){
   const maxSteps = Math.max(1, Math.min(50,
     Number(step.max_steps || step.maxSteps || env.OPENSKY_CU_MAX_STEPS || 12)));
   if(!instruction) return {ok:false, verified:false, message:'computer_use needs an instruction.'};
-  if(typeof ctx.observe !== 'function')
+  if(typeof ctx.observe !== 'function' && typeof ctx.observeStreamFrame !== 'function')
     return {ok:false, verified:false, configured:false,
       message:'Live vision capture is not wired in this context (needs the Electron app: desktopCapturer). Nothing was clicked.'};
+  // Prefer the latest live-stream frame when fresh; fall back to a
+  // fresh screenshot capture. Stale stream frames never drive clicks.
+  const observeFrame = async ()=>{
+    if(typeof ctx.observeStreamFrame === 'function'){
+      try{ const f = await ctx.observeStreamFrame(); if(f && f.dataUrl) return f; }catch(_){}
+    }
+    return ctx.observe();
+  };
   // Approval: the caller (main) already gated this step, or ctx must
   // supply an approval session / callback. Bounded: maxSteps gestures.
   let session = ctx.approvalSession || null;
@@ -36,7 +44,7 @@ async function runComputerUse(step, ctx){
   let frame = null;
   for(let i=1;i<=maxSteps;i++){
     if(safety.isAborted()) return finish(false,`Stopped by you (${safety.stopReason()||'takeover'}). I let go after ${history.length} action(s).`,history);
-    frame = await ctx.observe();
+    frame = await observeFrame();
     if(!frame || !frame.dataUrl)
       return finish(false,'Screenshot capture failed/empty, so I cannot see the screen. Nothing further was clicked.',history);
     const decision = await decide(frame, history);
@@ -66,7 +74,7 @@ async function runComputerUse(step, ctx){
     finally{ /* keep agentActing through settle so our own cursor move is not "takeover" */ }
     if(settleMs>0) await new Promise(r=>setTimeout(r,settleMs));
     let after=null, diff=null;
-    try{ after = await ctx.observe(); }catch(e){ after=null; }
+    try{ after = await observeFrame(); }catch(e){ after=null; }
     safety.setAgentActing(false);
     if(after) diff = vision.diffFrames(frame, after);
     const verified = !!(result && result.ok && after);
@@ -75,7 +83,7 @@ async function runComputerUse(step, ctx){
       key:a.key, keys:a.keys, reason:a.reason, backend:result&&result.backend,
       backend_ok:!!(result&&result.ok), verified,
       screen_changed:diff?diff.screen_changed:null, diff_ratio:diff?diff.diff_ratio:null,
-      diff_method:diff?diff.method:null, frame_hash:after?(after.hash||vision.hashFrame(after)):null};
+      diff_method:diff?diff.method:null, frame_hash:after?(after.hash||vision.hashFrame(after)):null, frame_source:(after&&after.source)||'screenshot'};
     history.push(entry);
     audit(ctx.root||'.',{event:'computer_use_action',instruction:instruction.slice(0,200),...entry});
     if(!result || !result.ok)

@@ -6,11 +6,14 @@
 <main id="panel" hidden>
   <header><strong>opensky</strong><span id="state">idle</span>
     <button id="stopBtn" title="Emergency stop (Esc)">■ Stop</button></header>
+  <div id="dash" title="Stream fps · latency · provider/backend via status">stream: off · latency: —</div>
   <div id="log" aria-live="polite"></div>
   <div id="row">
     <button id="micBtn" title="Hold to talk (push-to-talk), release to send">🎙</button>
     <input id="input" placeholder="Say the word… e.g. open https://example.com" autocomplete="off">
     <button id="sendBtn">Do it</button>
+    <button id="streamBtn" title="Start/stop live screen stream (privacy: only while on, auto-stops on takeover)">▶ stream</button>
+    <span id="streamDot" hidden title="Screen is being streamed to opensky vision">● LIVE</span>
     <label id="ttsWrap" title="Silent by default, like your laptop build"><input type="checkbox" id="tts"> voice reply</label>
   </div>
   <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay always ask first</p>

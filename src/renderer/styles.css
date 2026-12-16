@@ -21,3 +21,8 @@ button{cursor:pointer}#sendBtn,#micBtn{border-radius:999px;border:0;padding:10px
 #card{background:#1c1c1e;border-radius:18px;padding:20px;width:340px}#card div{display:flex;gap:10px;justify-content:flex-end}
 #allowBtn{background:#30d158;border:0;border-radius:999px;padding:9px 16px}#denyBtn{background:#2c2c2e;color:#fff;border:0;border-radius:999px;padding:9px 16px}
 [hidden]{display:none!important}
+
+#dash{color:#aeaeb2;font-size:12px;margin-top:8px}
+#streamBtn{border-radius:999px;border:0;padding:10px 14px;background:#2c2c2e;color:#fff}
+#streamBtn.on{background:#ff453a}
+#streamDot{color:#ff453a;font-size:12px;font-weight:700;animation:pulse 1s infinite}

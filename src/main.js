@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer, session } = require('electron');
 const fs = require('fs'); const path = require('path');
 const planner = require('./agent/planner');
 const tools = require('./agent/tools');
@@ -10,6 +10,11 @@ const { TaskQueue, runSteps } = require('./agent/queue');
 const { verifyResult, honestSummary, visualCheck } = require('./agent/verify');
 const vision = require('./agent/vision');
 const screenCache = new vision.ScreenCache();
+const { ScreenStreamCache } = require('./agent/stream');
+const streamCache = new ScreenStreamCache();
+const { LatencyTracker } = require('./agent/voice-loop');
+const latency = new LatencyTracker();
+let teachSeq = null; // active TeachingSequence (guidance only)
 const APP_ROOT = path.join(__dirname, '..');
 // Writable data root: in a packaged install (Program Files on Windows,
 // /usr on Linux) the app folder is read-only, so memory/logs/workspace/.env
@@ -65,7 +70,7 @@ function createTray(){
     tray.on('click', toggleWindow);
   }catch(e){ console.warn('Tray unavailable:', e.message); }
 }
-function showTeachOverlay(text, x, y){
+function showTeachOverlay(text, x, y, extra){
   if(overlay && !overlay.isDestroyed()) overlay.close();
   const b = screen.getPrimaryDisplay().bounds;
   overlay = new BrowserWindow({width:b.width, height:b.height, x:b.x, y:b.y, frame:false, transparent:true, alwaysOnTop:true, focusable:false, skipTaskbar:true,
@@ -73,10 +78,10 @@ function showTeachOverlay(text, x, y){
   overlay.setAlwaysOnTop(true, 'screen-saver');
   overlay.setIgnoreMouseEvents(true, {forward:true});
   overlay.on('closed', ()=>{ overlay=null; });
-  const q = {text:String(text||'Look here')};
+  const q = {text:String(text||'Look here'), ...(extra||{})};
   if(typeof x==='number') q.x = String(x); if(typeof y==='number') q.y = String(y);
   overlay.loadFile(path.join(__dirname,'renderer','overlay.html'), {query:q});
-  setTimeout(()=>{ if(overlay && !overlay.isDestroyed()) overlay.close(); }, 6000);
+  if(!teachSeq) setTimeout(()=>{ if(overlay && !overlay.isDestroyed()) overlay.close(); }, 6000);
 }
 // Live vision capture: primary display via desktopCapturer. Last frame
 // cached in memory only (never disk by default). Thumbnail width is
@@ -110,7 +115,19 @@ function publicFrame(frame){
   const {bitmap, ...rest} = frame; return rest;
 }
 const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay,
-  observe: captureScreen, ...(extra||{}) });
+  observe: captureScreen,
+  observeStreamFrame: async ()=> streamCache.latest(),
+  streamStats: ()=> streamCache.stats(),
+  latency: ()=> latency.last(),
+  trashItem: (file)=> shell.trashItem(file),
+  teachSequence: (seq)=>{ teachSeq = seq; const q = seq.overlayQuery();
+    if(q) showTeachOverlay(q.text, Number(q.x), Number(q.y), q); },
+  teachNav: (dir)=>{ if(!teachSeq) return null;
+    const cur = dir==='next' ? teachSeq.next() : teachSeq.back();
+    const q = teachSeq.overlayQuery();
+    if(q) showTeachOverlay(q.text, Number(q.x), Number(q.y), q);
+    return cur; },
+  ...(extra||{}) });
 
 // Human takeover: while a task works, real mouse movement (polled cursor)
 // or renderer mouse/key activity aborts it. Electron has no global input
@@ -131,7 +148,7 @@ function startTakeoverWatch(){
     const moved = Math.hypot(p.x-cursorStart.x, p.y-cursorStart.y);
     if(Date.now() > cursorGraceUntil && moved > 40){
       safety.takeover('mouse moved — you took over');
-      pending.clear();
+      pending.clear(); stopStream('takeover');
       audit(ROOT,{event:'takeover', reason:safety.stopReason()});
       if(win) win.webContents.send('opensky:takeover', safety.stopReason());
       stopTakeoverWatch();
@@ -144,8 +161,13 @@ ipcMain.handle('opensky:resize', (_e, expanded)=>{
   if(!win) return; const [x,y] = win.getPosition();
   win.setSize(440, expanded ? 640 : 120); win.setPosition(x,y);
 });
+function stopStream(reason){
+  if(streamCache.active){ streamCache.stop();
+    audit(ROOT,{event:'stream_stop', reason:reason||'stop'});
+    if(win) win.webContents.send('opensky:stream', streamCache.stats()); }
+}
 ipcMain.handle('opensky:stop', ()=>{
-  safety.requestStop('stop button / Esc'); pending.clear();
+  safety.requestStop('stop button / Esc'); pending.clear(); stopStream('stop');
   audit(ROOT,{event:'stop', reason:safety.stopReason()}); return {ok:true};
 });
 ipcMain.handle('opensky:takeover', (_e, reason)=>{
@@ -161,7 +183,29 @@ ipcMain.handle('opensky:observe_screen', async ()=>{
 });
 ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
-  return {...r, queue: queue.size, working: safety.isWorking()};
+  return {...r, queue: queue.size, working: safety.isWorking(),
+    dashboard:{stream:streamCache.stats(), latency:latency.last(),
+      working:safety.isWorking(), queue:queue.size}};
+});
+// Live screen stream: renderer getDisplayMedia video track -> sampled
+// frames over IPC -> ScreenStreamCache. Privacy: only while user-started,
+// auto-stops on takeover/Stop/quit, frames in memory only.
+ipcMain.handle('opensky:stream_start', ()=>{
+  const stats = streamCache.start();
+  audit(ROOT,{event:'stream_start', target_fps:stats.target_fps});
+  return {ok:true, stats};
+});
+ipcMain.handle('opensky:stream_stop', ()=>{ stopStream('user'); return {ok:true, stats:streamCache.stats()}; });
+ipcMain.handle('opensky:stream_frame', (_e, frame)=>{
+  const r = streamCache.ingest(frame||{});
+  return {accept:r.accept, reason:r.reason, stats:r.stats||streamCache.stats()};
+});
+ipcMain.handle('opensky:stream_stats', ()=> streamCache.stats());
+// Speculative pre-plan on interim voice transcript: plan ONLY, never run.
+ipcMain.handle('opensky:preplan', async (_e, interim)=>{
+  latency.mark('stt_interim');
+  const { steps, brain } = await planner.plan(String(interim||''));
+  return {speculative:true, executed:false, brain, actions:steps.map(s=>s.action)};
 });
 
 async function executeOne(step){
@@ -178,10 +222,14 @@ async function executeOne(step){
 }
 
 // FIFO: tasks queue in order; parallel steps swarm (cursor serialised).
-ipcMain.handle('opensky:run', (_e, prompt)=> queue.enqueue(String(prompt), async ()=>{
+ipcMain.handle('opensky:run', (_e, prompt, meta)=> queue.enqueue(String(prompt), async ()=>{
+  latency.mark('stt_final'); latency.mark('plan_start');
   safety.clearStop(); safety.setWorking(true); startTakeoverWatch();
   try{
     const { steps, brain, attempts } = await planner.plan(prompt);
+    latency.mark('plan_end'); latency.mark('action_start');
+    if(meta && meta.sttStart) latency.marks.stt_start = meta.sttStart;
+    audit(ROOT,{event:'latency', ...latency.summary()});
     audit(ROOT,{event:'plan', brain, prompt:String(prompt).slice(0,300), steps:steps.map(s=>s.action)});
     const results = await runSteps(steps, executeOne, ()=>safety.isAborted());
     return { brain, attempts, results, summary: honestSummary(results), queue: queue.size };
@@ -196,9 +244,10 @@ ipcMain.handle('opensky:approve', async (_e, id, approved)=>{
   safety.setWorking(true); startTakeoverWatch();
   try{
     // Approving a computer_use step grants a bounded gesture session.
-    const extra = step.action==='computer_use'
-      ? {approvedSessionSteps: Math.max(1,Math.min(50,Number(step.max_steps||process.env.OPENSKY_CU_MAX_STEPS||12)))}
-      : {};
+    const extra = {approved:true, // approval modal was accepted
+      ...(['computer_use','app_skill'].includes(step.action)
+        ? {approvedSessionSteps: Math.max(1,Math.min(50,Number(step.max_steps||process.env.OPENSKY_CU_MAX_STEPS||12)))}
+        : {})};
     const r = verifyResult(step, await tools.execute(step, ctx(extra)));
     const {frame, ...safe} = r;
     audit(ROOT,{event:'tool', action:step.action, ok:r.ok, verified:r.verified, approved:true});
@@ -214,6 +263,15 @@ if(process.platform==='win32') app.setAppUserModelId('com.lokamanya.opensky');
 
 app.whenReady().then(()=>{
   initDataRoot();
+  // getDisplayMedia in renderer -> primary screen source (stream).
+  try{
+    session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb)=>{
+      try{
+        const sources = await desktopCapturer.getSources({types:['screen']});
+        cb(sources.length ? {video:sources[0]} : {});
+      }catch(_){ cb({}); }
+    }, {useSystemPicker:false});
+  }catch(e){ console.warn('Display media handler unavailable:', e.message); }
   createWindow(); createTray();
   if(!globalShortcut.register('CommandOrControl+Alt+Space', toggleWindow))
     console.warn('Ctrl+Alt+Space is taken by another app; use the tray / pill click.');
@@ -224,5 +282,5 @@ app.whenReady().then(()=>{
   })) console.warn('Ctrl+Alt+Esc is taken by another app; Esc in the pill still stops.');
   app.on('activate', ()=>{ if(BrowserWindow.getAllWindows().length===0) createWindow(); });
 });
-app.on('will-quit', ()=>{ globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
+app.on('will-quit', ()=>{ stopStream('quit'); globalShortcut.unregisterAll(); if(tray) tray.destroy(); });
 app.on('window-all-closed', ()=>{ if(process.platform!=='darwin') app.quit(); });
