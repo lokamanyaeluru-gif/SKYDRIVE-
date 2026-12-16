@@ -3,6 +3,10 @@ const fs = require('fs'); const path = require('path'); const os = require('os')
 const adapters = require('../adapters');
 const memory = require('./memory');
 const voice = require('../voice/sidecar');
+const hands = require('./hands');
+const vision = require('./vision');
+const providers = require('./providers');
+const { runComputerUse } = require('./computer-use');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -145,7 +149,23 @@ async function execute(step, ctx){
     case 'chat': return {ok:true, proof:'chat-reply', message: step.text || 'Done.'};
     case 'status': {
       const s = await adapters.statusAll();
-      return {ok:true, proof:'status-check', message: s.message + '\n' + voice.detect().message};
+      const hb = hands.backendStatus(ctx);
+      const vb = providers.configuredProviders(ctx.env);
+      return {ok:true, proof:'status-check', message: s.message + '\n' + hb.message +
+        '\nvision brain: ' + (vb.length ? vb.join(', ') : 'none (mock has no vision; set GEMINI_API_KEY/OPENROUTER_API_KEY/OPENAI_API_KEY)') +
+        '\nscreen capture: ' + (typeof ctx.observe==='function' ? 'wired (Electron desktopCapturer)' : 'not wired in this context') +
+        '\n' + voice.detect().message};
+    }
+    case 'observe_screen': {
+      if(typeof ctx.observe !== 'function')
+        return {ok:false, configured:false, message:'Screen capture is not wired in this context (needs the Electron app). Nothing was captured.'};
+      const frame = await ctx.observe();
+      if(!frame || !frame.dataUrl) return {ok:false, message:'Screenshot capture returned empty. Nothing captured.'};
+      const d = frame.display || {};
+      return {ok:true, proof:'screenshot:'+(frame.hash||vision.hashFrame(frame)), frame,
+        message:`Captured primary display ${d.bounds?d.bounds.width+'x'+d.bounds.height:'?'} @${d.scaleFactor||1}x, image ${frame.width}x${frame.height}, hash ${frame.hash||vision.hashFrame(frame)}`+
+          (frame.diff?`, screen_changed=${frame.diff.screen_changed} diff_ratio=${frame.diff.diff_ratio}`:'')+
+          '. Image kept in memory only, not saved to disk.'};
     }
     case 'open_url': {
       const url = new URL(step.url);
@@ -194,12 +214,33 @@ async function execute(step, ctx){
     case 'research': return adapters.reach.search(step.query);
     case 'youtube_search': return adapters.reach.youtubeSearch(step.query);
     case 'browser_act': return adapters.browser.act(step.instruction);
-    case 'computer_use': return adapters.cua.act({instruction: step.instruction});
+    case 'computer_use': return runComputerUse(step, ctx);
     case 'mcp_tool': return adapters.mcp.callMcpTool(step.server, step.tool, step.args);
     case 'teach': {
       if(ctx.showTeachOverlay) ctx.showTeachOverlay(step.text || 'Look here', step.x, step.y);
       return {ok:true, proof: ctx.showTeachOverlay?'overlay-shown':'overlay-unavailable-in-this-context',
               message:`Teaching overlay: ${step.text||''} (guidance only, nothing clicked)`};
+    }
+    case 'teach_at': {
+      // Vision-located teaching: screenshot -> vision points -> overlay. No click.
+      if(step.x!=null && step.y!=null){
+        if(ctx.showTeachOverlay) ctx.showTeachOverlay(step.text||step.instruction||'Look here', step.x, step.y);
+        return {ok:true, proof: ctx.showTeachOverlay?'overlay-shown':'overlay-unavailable-in-this-context',
+          message:`Teaching overlay at norm1000 ${step.x},${step.y}: ${step.text||step.instruction||''} (guidance only, nothing clicked)`};
+      }
+      if(typeof ctx.observe !== 'function')
+        return {ok:false, configured:false, message:'teach_at needs live screen capture (Electron app). Nothing was shown.'};
+      const frame = await ctx.observe();
+      if(!frame || !frame.dataUrl) return {ok:false, message:'Screenshot capture returned empty.'};
+      const decide = ctx.decideVision || ((f,h)=>providers.decideVisionAction(f,
+        'Point at this for teaching, do not click: '+(step.instruction||step.text||''), h, {env:ctx.env,fetchFn:ctx.fetchFn}));
+      const decision = await decide(frame, []);
+      const a = decision && decision.action;
+      if(!a || a.x==null || a.y==null)
+        return {ok:false, verified:false, message:(decision&&decision.message)||'Vision could not locate that on screen. Nothing was shown.'};
+      if(ctx.showTeachOverlay) ctx.showTeachOverlay(step.text||a.reason||step.instruction||'Look here', a.x, a.y);
+      return {ok:true, proof:'overlay-shown:vision@'+a.x+','+a.y, brain:decision.brain,
+        message:`Teaching overlay at norm1000 ${a.x},${a.y}: ${a.reason||step.instruction||''} (guidance only, nothing clicked)`};
     }
     case 'send': case 'delete': case 'pay':
       return {ok:false, message:`"${step.action}" was approved, but no send/delete/pay connector is wired in this build. Nothing was sent/deleted/paid.`};

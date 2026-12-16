@@ -27,10 +27,16 @@ function mockOne(p){
   if(m = p.match(/(?:youtube search|search youtube(?: for)?)\s+(.+)/i))
     return {action:'youtube_search', query:m[1], risk:'low', label:`YouTube search: ${m[1]}`};
   if(m = p.match(/(?:research|search for|look up)\s+(.+)/i)) return {action:'research', query:m[1], risk:'low', label:`Research: ${m[1]}`};
-  if(m = p.match(/teach me\s+(.+)/i)) return {action:'teach', text:m[1], risk:'low', label:`Teach: ${m[1]}`};
+  if(/^(observe|look at (my )?screen|what('s| is) on (my )?screen|screenshot|see my screen)\b/.test(low))
+    return {action:'observe_screen', risk:'medium', label:'Observe screen'};
+  if(m = p.match(/teach me\s+(?:where\s+)?(.+)/i))
+    return {action:'teach_at', instruction:m[1], text:m[1], risk:'medium', label:`Teach: ${m[1]}`};
   if(/browser|website|gmail|whatsapp/.test(low)) return {action:'browser_act', instruction:p, risk:'medium', label:'Browser task'};
-  if(/click|type|premiere|illustrator|edit (the )?video|draw|scroll|drag/.test(low))
-    return {action:'computer_use', instruction:p, risk:'medium', label:'Computer-use task'};
+  if(/click|double click|right click|type|press|hotkey|premiere|illustrator|edit (the )?video|draw|scroll|drag|on (my )?screen|in (the|this) app/.test(low)){
+    const ms = p.match(/max[_ ]?steps?\s*(\d+)/i);
+    return {action:'computer_use', instruction:p, ...(ms?{max_steps:Number(ms[1])}:{}),
+      risk:'high', label:'Computer-use task'};
+  }
   return {action:'chat', risk:'low', label:'Reply',
     text:`(mock brain, no API key) I heard: "${p}". Try: "open https://example.com", "list files", "remember ...", "teach me layer masks", "status", or set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY for a real brain.`};
 }

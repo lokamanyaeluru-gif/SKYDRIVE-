@@ -8,7 +8,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 (games / college / editing). MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.2.1).
+> **Honest status:** this is the cross-platform Electron build (v0.3.0).
 > It is **not** OpenAI Skydive, and it is **not** Lokamanya's far-ahead
 > laptop build (`~/projects/opensky`: Quickshell Dynamic Island, silent
 > Deepgram/Groq STT, live vision, cua-driver MCP, swarm). This repo is the
@@ -24,13 +24,13 @@ Built for **Omarchy Linux first** (work / AI / building) and **Windows**
 | Talk, it does the task hands-off | ✅ Push-to-talk (hold mic) + text; multi-step plan → tools → verified summary |
 | Chained / "in the meantime" tasks | ✅ FIFO task queue; parallel swarm steps (max 4), cursor actions serialised by mutex |
 | Opens apps / websites live | ✅ Open URL, per-OS open-app map (Omarchy + Windows), approval-gated |
-| Sees screen live (video stream) | 🗺️ Visual-verification hook (`ctx.observe`) only; no live stream/vision model in this build |
-| Click/type in any app (Premiere, Illustrator…) | ⚠️ Cua Driver adapter: invokes the real CLI if installed + template set; honest not-installed error otherwise |
+| Sees screen (screenshot-first vision) | ✅ `observe_screen` via Electron `desktopCapturer` (primary display, HiDPI scale, in-memory cache, visual diff); vision brain Gemini/OpenRouter/OpenAI-compatible, mock honestly has no vision. Not a video stream — one frame per step |
+| Click/type in any app (Premiere, Illustrator…) | ✅/⚠️ Real hands loop: move/click/double/right/drag/scroll/type/press/hotkey via cua-driver MCP/CLI, else ydotool/xdotool (Linux), PowerShell+user32 (Windows built-in), cliclick/osascript (macOS). Needs a backend + vision key; honest error if missing. Untested on Lokamanya's laptop yet |
 | Browser control | ⚠️ agent-browser adapter: opens URLs if installed; instruction template via env |
 | Research / YouTube search | ⚠️ agent-reach adapter if installed; honest held-query error otherwise |
 | MCP tools | ✅ Minimal stdio MCP client (initialize, tools/list, tools/call) via `OPENSKY_MCP_SERVERS` |
 | Write + format email | ✅ Brain drafts; **send always asks first**, and no send connector is wired, so nothing is ever sent silently |
-| Teaching: draws on screen | ✅ Click-through overlay with ring/arrow at norm1000 coordinates (`teach me layer masks`); guidance only, no clicking |
+| Teaching: draws on screen | ✅ `teach_at`: screenshot → vision points → click-through overlay at norm1000 coordinates (`teach me where Export is`); guidance only, no clicking |
 | Stops & asks before send/delete/pay | ✅ SafetyGate approval modal: send/delete/pay/shell/app/file-write/read/search/computer-use/browser |
 | Touch mouse, it lets go | ✅ Cursor-move polling while working + pill mouse/key activity + Stop + Esc + Ctrl+Alt+Esc; pending approvals die |
 | Anti-hallucination | ✅ `verified` only with explicit tool proof; honest "not done / not verified" summary |
@@ -153,7 +153,52 @@ failing honestly if absent. Check what's installed:
 .\scripts\check-voice.ps1       # Windows
 ```
 
-## Adapters (computer-use / browser / research / MCP)
+## Live vision + hands (computer-use)
+
+Loop: **observe_screen → vision decides one action (norm1000 coords) →
+your approval (bounded session, max steps) → hands gesture → observe
+again → visual-diff proof → adapt/retry**. A step is verified only with
+backend success **and** a post-action screenshot. Mouse takeover / Esc /
+Stop aborts; our own cursor moves don't count as takeover. Screenshot-
+first: no AT-SPI/X11 element probing. Frames are cached in memory only,
+never saved to disk by default.
+
+Try: `what is on my screen` (approval → capture metadata),
+`teach me where the Export button is`, `click Export in the app`
+(approval → up to `OPENSKY_CU_MAX_STEPS`, default 12, gestures).
+
+Needs a vision key in `.env`: `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
+(vision model, `OPENSKY_OPENROUTER_VISION_MODEL`), or `OPENAI_API_KEY`.
+Mock brain has no vision and says so.
+
+Hands backends, in priority order:
+1. **cua-driver MCP**: set `OPENSKY_CUA_MCP` to a server name from
+   `OPENSKY_MCP_SERVERS` (or a JSON `{"command":...,"args":[...]}`),
+   `OPENSKY_CUA_MCP_TOOL` if its tool name differs.
+2. **cua-driver CLI**: `cua-driver` on PATH (`OPENSKY_CUA_CMD`),
+   gesture template `OPENSKY_CUA_GESTURE_ARGS`.
+   `OPENSKY_CUA_STRICT=1` = no OS fallback if cua fails.
+3. **OS fallback**:
+   - Omarchy/Linux: `sudo pacman -S ydotool` then enable its daemon
+     (`systemctl --user enable --now ydotool` — check your distro's unit
+     name; ydotool needs `/dev/uinput` access), or `sudo pacman -S xdotool`
+     (X11/XWayland apps only; native Wayland windows won't respond).
+   - Windows: nothing to install — PowerShell + user32 `SetCursorPos`/
+     `mouse_event` + SendKeys, gesture passed via env var.
+   - macOS: `brew install cliclick` (scroll unsupported there), osascript
+     for type/keys.
+
+Honest limits: Wayland/Hyprland screen capture goes through the
+xdg-desktop-portal — Electron may prompt for consent, and some
+compositors return empty thumbnails; grant the portal permission if
+asked. Capture is the primary display only. Gestures are coordinate-
+based (vision can misclick; approval + takeover + max-steps bound the
+damage). This phase is unit-tested with mocked capture/backend/provider
+on Linux; it has **not yet been run on Lokamanya's Omarchy/Windows
+laptop** — first run: `status`, `what is on my screen`, then a harmless
+`click` task and watch the diff proof in the summary/audit log.
+
+## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
 argv templates are env-configurable because these CLIs evolve:
 `OPENSKY_CUA_CMD/ARGS`, `OPENSKY_BROWSER_CMD/ARGS`, `OPENSKY_REACH_CMD/ARGS`
@@ -179,7 +224,10 @@ src/renderer/          Pill + chat, push-to-talk, approval modal, teach overlay
 src/agent/planner.js   Mock planner (chained/parallel) + provider dispatch
 src/agent/providers.js Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
-src/agent/tools.js     URL/app map (win32+linux)/files (jailed)/shell built-ins/memory/status
+src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
+src/agent/vision.js    norm1000 mapping, frame cache, visual diff, action parsing
+src/agent/hands.js     Gestures via cua MCP/CLI, ydotool/xdotool, PowerShell+user32, cliclick
+src/agent/computer-use.js Screenshot-first loop: observe→decide→approve→act→diff-proof
 src/agent/safety.js    SafetyGate classification + takeover/stop state
 src/agent/verify.js    Proof-only verification, honest summary, visual hook
 src/agent/memory.js    Markdown memory (memory/MEMORY.md)
@@ -206,14 +254,14 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity (win32 jail/app-map/shell/.cmd quoting, mocked)
+                # + Windows parity + vision/hands (mocked capture/backend/provider)
 ```
 
 ## Roadmap
-1. Live screen stream + vision model (the Skydive speed claim), real
-   element detection for teaching, post-action visual diff.
-2. Cua click/type gestures (double/right/drag/scroll) driven from vision
-   coordinates; per-app allowlist. (The laptop build is ahead here.)
+1. True live video stream (vs screenshot-per-step) for Skydive speed;
+   multi-monitor capture; per-app allowlist for hands.
+2. Verify vision+hands GUI on real Omarchy/Hyprland + Windows; tune
+   capture size/settle time on the RTX 4050 laptop.
 3. Gmail/WhatsApp connectors — send still asks first.
 4. Local voice sidecar wired into the renderer (faster-whisper + VAD),
    wake word, Hyprland layer-shell pill.

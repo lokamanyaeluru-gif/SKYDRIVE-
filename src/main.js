@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer } = require('electron');
 const fs = require('fs'); const path = require('path');
 const planner = require('./agent/planner');
 const tools = require('./agent/tools');
@@ -8,6 +8,8 @@ const { audit } = require('./agent/audit');
 const { loadEnv } = require('./agent/config');
 const { TaskQueue, runSteps } = require('./agent/queue');
 const { verifyResult, honestSummary, visualCheck } = require('./agent/verify');
+const vision = require('./agent/vision');
+const screenCache = new vision.ScreenCache();
 const APP_ROOT = path.join(__dirname, '..');
 // Writable data root: in a packaged install (Program Files on Windows,
 // /usr on Linux) the app folder is read-only, so memory/logs/workspace/.env
@@ -76,7 +78,39 @@ function showTeachOverlay(text, x, y){
   overlay.loadFile(path.join(__dirname,'renderer','overlay.html'), {query:q});
   setTimeout(()=>{ if(overlay && !overlay.isDestroyed()) overlay.close(); }, 6000);
 }
-const ctx = () => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay });
+// Live vision capture: primary display via desktopCapturer. Last frame
+// cached in memory only (never disk by default). Thumbnail width is
+// OPENSKY_CAPTURE_WIDTH (default 1280); bitmap kept for visual diff.
+async function captureScreen(){
+  const display = screen.getPrimaryDisplay();
+  const scale = display.scaleFactor || 1;
+  const targetW = Math.max(320, Math.min(3840, Number(process.env.OPENSKY_CAPTURE_WIDTH||1280)));
+  const thumbW = Math.min(targetW, Math.round(display.bounds.width * scale));
+  const thumbH = Math.max(1, Math.round(thumbW * display.bounds.height / Math.max(1,display.bounds.width)));
+  const sources = await desktopCapturer.getSources({types:['screen'],
+    thumbnailSize:{width:thumbW, height:thumbH}, fetchWindowIcons:false});
+  if(!sources.length) throw new Error('desktopCapturer returned no screen source (Wayland portal/permission may be needed)');
+  const source = sources.find(s=>String(s.display_id)===String(display.id)) || sources[0];
+  const img = source.thumbnail;
+  if(!img || img.isEmpty()) throw new Error('Screen thumbnail was empty (capture permission/portal?)');
+  const size = img.getSize();
+  const jpeg = process.env.OPENSKY_CAPTURE_FORMAT === 'jpeg';
+  const buf = jpeg ? img.toJPEG(80) : img.toPNG();
+  const frame = {
+    dataUrl: `data:image/${jpeg?'jpeg':'png'};base64,` + buf.toString('base64'),
+    width: size.width, height: size.height,
+    bitmap: img.toBitmap(), // BGRA raw, for diff; stripped before IPC return
+    display: {id: display.id, bounds: display.bounds, workArea: display.workArea, scaleFactor: scale},
+    sourceName: source.name
+  };
+  return screenCache.put(frame);
+}
+function publicFrame(frame){
+  if(!frame) return null;
+  const {bitmap, ...rest} = frame; return rest;
+}
+const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay,
+  observe: captureScreen, ...(extra||{}) });
 
 // Human takeover: while a task works, real mouse movement (polled cursor)
 // or renderer mouse/key activity aborts it. Electron has no global input
@@ -89,6 +123,10 @@ function startTakeoverWatch(){
   if(process.env.OPENSKY_TAKEOVER === 'off') return;
   cursorTimer = setInterval(()=>{
     if(!safety.isWorking()) return;
+    if(safety.isAgentActing()){ // our hands are moving the cursor
+      cursorStart = screen.getCursorScreenPoint();
+      cursorGraceUntil = Date.now() + 900; return;
+    }
     const p = screen.getCursorScreenPoint();
     const moved = Math.hypot(p.x-cursorStart.x, p.y-cursorStart.y);
     if(Date.now() > cursorGraceUntil && moved > 40){
@@ -115,6 +153,12 @@ ipcMain.handle('opensky:takeover', (_e, reason)=>{
   if(hit){ pending.clear(); audit(ROOT,{event:'takeover', reason:safety.stopReason()}); }
   return {ok:true, aborted:safety.isAborted()};
 });
+ipcMain.handle('opensky:observe_screen', async ()=>{
+  try{ const frame = await captureScreen();
+    audit(ROOT,{event:'observe_screen',hash:frame.hash,width:frame.width,height:frame.height});
+    return {ok:true, proof:'screenshot:'+frame.hash, frame:publicFrame(frame)};
+  }catch(e){ return {ok:false, message:String(e.message||e)}; }
+});
 ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
   return {...r, queue: queue.size, working: safety.isWorking()};
@@ -126,11 +170,10 @@ async function executeOne(step){
     return {step, ok:false, verified:false, needsApproval:true, approvalId:id, message:'Waiting for your approval.'};
   }
   try{
-    const before = null; // live-vision observer plugs in here (ctx.observe)
     const r = verifyResult(step, await tools.execute(step, ctx()));
-    const visual = await visualCheck(ctx(), before);
+    const {frame, ...safe} = r;
     audit(ROOT,{event:'tool', action:step.action, ok:r.ok, verified:r.verified});
-    return {step, ...r, visual};
+    return {step, ...safe, ...(frame?{frame:publicFrame(frame)}:{})};
   }catch(err){ return {step, ok:false, verified:false, message:String(err.message||err)}; }
 }
 
@@ -152,9 +195,14 @@ ipcMain.handle('opensky:approve', async (_e, id, approved)=>{
   if(safety.isAborted()) return {ok:false, verified:false, message:'Stopped by you. I let go.'};
   safety.setWorking(true); startTakeoverWatch();
   try{
-    const r = verifyResult(step, await tools.execute(step, ctx()));
+    // Approving a computer_use step grants a bounded gesture session.
+    const extra = step.action==='computer_use'
+      ? {approvedSessionSteps: Math.max(1,Math.min(50,Number(step.max_steps||process.env.OPENSKY_CU_MAX_STEPS||12)))}
+      : {};
+    const r = verifyResult(step, await tools.execute(step, ctx(extra)));
+    const {frame, ...safe} = r;
     audit(ROOT,{event:'tool', action:step.action, ok:r.ok, verified:r.verified, approved:true});
-    return r;
+    return {...safe, ...(frame?{frame:publicFrame(frame)}:{})};
   }catch(err){ return {ok:false, verified:false, message:String(err.message||err)}; }
   finally{ safety.setWorking(false); stopTakeoverWatch(); }
 });

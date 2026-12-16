@@ -100,9 +100,9 @@ function runCli(cmd, args, timeout=60000, opts){
     });
   });
 }
-function templateArgs(envName, fallback, vars){
-  let tpl = fallback;
-  if(process.env[envName]){ try{ tpl = JSON.parse(process.env[envName]); }catch(_){ /* keep fallback */ } }
+function templateArgs(envName, fallback, vars, env){
+  let tpl = fallback; env = env || process.env;
+  if(env[envName]){ try{ tpl = JSON.parse(env[envName]); }catch(_){ /* keep fallback */ } }
   return tpl.map(a => String(a).replace(/\{(\w+)\}/g, (_,k)=> vars[k] ?? ''));
 }
 function makeAdapter({name, envCmd, defaultCmd, envArgs, fallbackArgs, install}){
@@ -213,5 +213,5 @@ async function statusAll(){
   for(const a of [cua,browser,reach,mcp]){ const s = await a.status(); out.push(s.message); }
   return {ok:true, proof:'status-check', message:out.join('\n')};
 }
-module.exports = { cua, browser, reach, mcp, runCli, which, templateArgs, statusAll,
+module.exports = { cua, browser, reach, mcp, mcpCall, runCli, which, templateArgs, statusAll,
   windowsQuoteArg, isBatchFile, spawnSpec, launchDetached };

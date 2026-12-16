@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('opensky', {
   stop: ()=>ipcRenderer.invoke('opensky:stop'),
   takeover: (reason)=>ipcRenderer.invoke('opensky:takeover', reason),
   status: ()=>ipcRenderer.invoke('opensky:status'),
+  observeScreen: ()=>ipcRenderer.invoke('opensky:observe_screen'),
   resize: (expanded)=>ipcRenderer.invoke('opensky:resize', expanded),
   onTakeover: (cb)=>ipcRenderer.on('opensky:takeover', (_e, reason)=>cb(reason))
 });

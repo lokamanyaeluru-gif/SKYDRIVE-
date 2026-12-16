@@ -27,8 +27,12 @@ async function visualCheck(ctx, before){
     return {available:false, message:'No live-vision observer wired in this build; result rests on tool proof only.'};
   try{
     const after = await ctx.observe();
-    return {available:true, screen_changed: !!(after && before && after.hash !== before.hash),
-      diff_ratio: after && typeof after.diff_ratio==='number' ? after.diff_ratio : null,
+    const vision = require('./vision');
+    const diff = before && after ? vision.diffFrames(before, after)
+      : (after && after.diff) || {screen_changed:null, diff_ratio:null, method:'no-before-frame'};
+    return {available:true, screen_changed: diff.screen_changed,
+      diff_ratio: diff.diff_ratio, diff_method: diff.method,
+      frame_hash: after ? (after.hash || vision.hashFrame(after)) : null,
       window_after: after && after.window ? after.window : null};
   }catch(e){ return {available:false, message:'Visual check failed: '+String(e.message||e)}; }
 }

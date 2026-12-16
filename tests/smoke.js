@@ -13,7 +13,7 @@ const {loadEnv}=require('../src/agent/config');
   assert.strictEqual(planner.mockPlan('send a message to Karan')[0].action,'send');
   assert.strictEqual(planner.mockPlan('delete that file')[0].action,'delete');
   assert.strictEqual(planner.mockPlan('pay for this')[0].action,'pay');
-  assert.strictEqual(planner.mockPlan('teach me layer masks')[0].action,'teach');
+  assert.strictEqual(planner.mockPlan('teach me layer masks')[0].action,'teach_at');
   assert.strictEqual(planner.mockPlan('status')[0].action,'status');
   assert.strictEqual(planner.mockPlan('youtube search gta 6')[0].action,'youtube_search');
   const chained=planner.mockPlan('list files and then read hello.txt');
