@@ -52,13 +52,13 @@ const planner = require('../src/agent/planner');
   assert.strictEqual(planner.mockPlan('open powershell')[0].app,'powershell');
 
   // --- shell built-ins: cmd.exe built-ins have no .exe, must not execFile ---
-  const ctx={root,env:{USERNAME:'lokamanya'}};
+  const ctx={root,env:{USERNAME:'testuser'}};
   assert.strictEqual(tools.runShell('echo hi there',ctx).message,'hi there');
   assert.strictEqual(tools.runShell('echo "hi there"',ctx).message,'hi there');
   assert.ok(tools.runShell('dir',ctx).message.includes('notes'));
   assert.ok(tools.runShell('ls notes',ctx).message.includes('a.txt'));
   assert.ok(tools.runShell('pwd',ctx).message.endsWith('workspace-data'));
-  assert.strictEqual(tools.runShell('whoami',ctx).message,'lokamanya');
+  assert.strictEqual(tools.runShell('whoami',ctx).message,'testuser');
   assert.ok(tools.runShell('hostname',ctx).message.length>0);
   assert.ok(tools.runShell('date /t',ctx).ok); assert.ok(tools.runShell('time /t',ctx).ok);
   assert.strictEqual(tools.runShell('node --version',ctx).message,process.version);

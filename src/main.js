@@ -17,6 +17,16 @@ const { LatencyTracker } = require('./agent/voice-loop');
 const speed = require('./agent/speed');
 const opencode = require('./agent/opencode');
 const geminiLive = require('./agent/gemini-live');
+const displaysMod = require('./agent/displays');
+const accessibility = require('./agent/accessibility');
+const { ScreenWatcher } = require('./agent/watcher');
+const { UndoStack } = require('./agent/undo');
+const undoStack = new UndoStack();
+let selectedDisplayId = process.env.OPENSKY_DISPLAY || null;
+const watcher = new ScreenWatcher({onSuggest:(s)=>{
+  audit(ROOT,{event:'watch_suggestion', text:s.text.slice(0,200)});
+  if(win) win.webContents.send('opensky:suggestion', s);
+}});
 const latency = new LatencyTracker();
 let teachSeq = null; // active TeachingSequence (guidance only)
 const APP_ROOT = path.join(__dirname, '..');
@@ -74,9 +84,17 @@ function createTray(){
     tray.on('click', toggleWindow);
   }catch(e){ console.warn('Tray unavailable:', e.message); }
 }
+function listDisplays(){
+  const primary = screen.getPrimaryDisplay();
+  return displaysMod.normalizeDisplays(screen.getAllDisplays(), primary.id);
+}
+function chosenDisplay(want){
+  return displaysMod.pickDisplay(listDisplays(), want || selectedDisplayId);
+}
 function showTeachOverlay(text, x, y, extra){
   if(overlay && !overlay.isDestroyed()) overlay.close();
-  const b = screen.getPrimaryDisplay().bounds;
+  const disp = chosenDisplay(extra && extra.displayId);
+  const b = displaysMod.overlayBounds(disp);
   overlay = new BrowserWindow({width:b.width, height:b.height, x:b.x, y:b.y, frame:false, transparent:true, alwaysOnTop:true, focusable:false, skipTaskbar:true,
     webPreferences:{contextIsolation:true, nodeIntegration:false}});
   overlay.setAlwaysOnTop(true, 'screen-saver');
@@ -93,8 +111,8 @@ function showTeachOverlay(text, x, y, extra){
 // OPENSKY_JPEG_QUALITY (default 0.6); bitmap kept for visual diff.
 // OPENSKY_CROP_TO_CHANGE=1 sends only the changed region (coords remapped
 // back to full display in computer-use.js).
-async function captureScreen(){
-  const display = screen.getPrimaryDisplay();
+async function captureScreen(displayId){
+  const display = chosenDisplay(displayId);
   const scale = display.scaleFactor || 1;
   const targetW = speed.captureWidth(process.env);
   const thumbW = Math.min(targetW, Math.round(display.bounds.width * scale));
@@ -102,7 +120,7 @@ async function captureScreen(){
   const sources = await desktopCapturer.getSources({types:['screen'],
     thumbnailSize:{width:thumbW, height:thumbH}, fetchWindowIcons:false});
   if(!sources.length) throw new Error('desktopCapturer returned no screen source (Wayland portal/permission may be needed)');
-  const source = sources.find(s=>String(s.display_id)===String(display.id)) || sources[0];
+  const source = displaysMod.matchSource(sources, display);
   const img = source.thumbnail;
   if(!img || img.isEmpty()) throw new Error('Screen thumbnail was empty (capture permission/portal?)');
   const size = img.getSize();
@@ -144,6 +162,16 @@ function publicFrame(frame){
 }
 const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay,
   observe: captureScreen,
+  listDisplays,
+  undoStack,
+  watchStats: ()=>watcher.stats(),
+  a11yProbe: new accessibility.A11yProbe({}),
+  a11yStatus: accessibility.enabled() ? 'on (UIA/AT-SPI/AX snap, timeout+backoff, vision-only fallback)' : 'off (OPENSKY_A11Y=off)',
+  previewAction: async (a, frame)=>{
+    if(process.env.OPENSKY_GHOST_CURSOR === 'off') return;
+    showTeachOverlay(a.reason || a.action, a.x, a.y,
+      {shape:'ghost', displayId: frame && frame.display && frame.display.id});
+  },
   observeStreamFrame: async ()=> streamCache.latest(),
   streamStats: ()=> streamCache.stats(),
   latency: ()=> latency.last(),
@@ -213,7 +241,8 @@ ipcMain.handle('opensky:status', async ()=>{
   const r = await tools.execute({action:'status'}, ctx());
   return {...r, queue: queue.size, working: safety.isWorking(),
     dashboard:{stream:streamCache.stats(), latency:latency.last(), speed:speed.latencyStats.stats(), brain:providers.configuredProviders(), opencode:r.opencode||null,
-      working:safety.isWorking(), queue:queue.size}};
+      working:safety.isWorking(), queue:queue.size, displays:listDisplays(),
+      watch:watcher.stats(), undo:undoStack.describe()}};
 });
 // Live screen stream: renderer getDisplayMedia video track -> sampled
 // frames over IPC -> ScreenStreamCache. Privacy: only while user-started,
@@ -224,10 +253,59 @@ ipcMain.handle('opensky:stream_start', ()=>{
   return {ok:true, stats};
 });
 ipcMain.handle('opensky:stream_stop', ()=>{ stopStream('user'); return {ok:true, stats:streamCache.stats()}; });
-ipcMain.handle('opensky:stream_frame', (_e, frame)=>{
+ipcMain.handle('opensky:stream_frame', async (_e, frame)=>{
   const r = streamCache.ingest(frame||{});
+  if(r.accept && r.frame){
+    // Continuous watch: advisory suggestions only, never acts alone.
+    watcher.ingest(r.frame).catch(()=>{});
+  }
   return {accept:r.accept, reason:r.reason, stats:r.stats||streamCache.stats()};
 });
+ipcMain.handle('opensky:displays', ()=>({ok:true, displays:listDisplays(),
+  selected:chosenDisplay().id}));
+ipcMain.handle('opensky:display_select', (_e, id)=>{
+  selectedDisplayId = id ? String(id) : null;
+  audit(ROOT,{event:'display_select', display:selectedDisplayId});
+  return {ok:true, selected:chosenDisplay().id, displays:listDisplays()};
+});
+ipcMain.handle('opensky:watch', (_e, on)=>{
+  watcher.setEnabled(on == null ? !watcher.enabled : !!on);
+  audit(ROOT,{event:'watch_toggle', enabled:watcher.enabled});
+  return {ok:true, stats:watcher.stats()};
+});
+// Gemini Live full duplex: renderer mic PCM -> Live; Live audio ->
+// renderer playback (only if voice reply on); transcript -> pill.
+function liveClient(audioReply){
+  return geminiLive.getClient(process.env, {
+    audioReply: !!audioReply,
+    onAudio:(part)=>{ if(win) win.webContents.send('opensky:live_audio', part); },
+    onTranscript:(tr)=>{ if(win) win.webContents.send('opensky:live_transcript', tr); },
+    onInterrupted:()=>{ if(win) win.webContents.send('opensky:live_interrupted'); }
+  });
+}
+ipcMain.handle('opensky:live_start', async (_e, opts)=>{
+  if(!geminiLive.enabled()) return {ok:false,
+    message:'Gemini Live off: set OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY in .env, restart.'};
+  try{ const c = liveClient(opts && opts.audioReply); await c.connect();
+    audit(ROOT,{event:'live_start', audio_reply:!!(opts&&opts.audioReply)});
+    return {ok:true, status:c.status()};
+  }catch(e){ return {ok:false, message:String(e.message||e)}; }
+});
+ipcMain.handle('opensky:live_audio_chunk', async (_e, part)=>{
+  try{ return await liveClient().sendAudio(part||{}); }
+  catch(e){ return {ok:false, message:String(e.message||e)}; }
+});
+ipcMain.handle('opensky:live_barge_in', async ()=>{
+  try{ return await liveClient().bargeIn(); }
+  catch(e){ return {ok:false, message:String(e.message||e)}; }
+});
+ipcMain.handle('opensky:live_activity_end', async ()=>{
+  try{ return await liveClient().activityEnd(); }
+  catch(e){ return {ok:false, message:String(e.message||e)}; }
+});
+ipcMain.handle('opensky:live_status', ()=> geminiLive.enabled()
+  ? {ok:true, status:liveClient().status()}
+  : {ok:false, message:'Gemini Live off (OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)'});
 ipcMain.handle('opensky:stream_stats', ()=> streamCache.stats());
 // Speculative pre-plan on interim voice transcript: plan ONLY, never run.
 ipcMain.handle('opensky:preplan', async (_e, interim)=>{
@@ -287,7 +365,7 @@ ipcMain.handle('opensky:approve', async (_e, id, approved)=>{
 // One pill only: a second launch (double-click on Windows) focuses the first.
 if(!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', ()=>{ if(win){ win.show(); win.focus(); } });
-if(process.platform==='win32') app.setAppUserModelId('com.lokamanya.opensky');
+if(process.platform==='win32') app.setAppUserModelId('io.opensky.app');
 
 app.whenReady().then(()=>{
   initDataRoot();
@@ -296,7 +374,8 @@ app.whenReady().then(()=>{
     session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb)=>{
       try{
         const sources = await desktopCapturer.getSources({types:['screen']});
-        cb(sources.length ? {video:sources[0]} : {});
+        const src = displaysMod.matchSource(sources, chosenDisplay());
+        cb(src ? {video:src} : {});
       }catch(_){ cb({}); }
     }, {useSystemPicker:false});
   }catch(e){ console.warn('Display media handler unavailable:', e.message); }

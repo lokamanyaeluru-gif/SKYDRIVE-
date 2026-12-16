@@ -6,6 +6,7 @@
 const safety = require('./safety');
 const providers = require('./providers');
 const skills = require('./skills');
+const appApis = require('./app-apis');
 
 function mockOne(p){
   const low = p.toLowerCase(); let m;
@@ -13,6 +14,15 @@ function mockOne(p){
   if(/^(back|previous|previous step)$/i.test(p)) return {action:'teach_back', risk:'low', label:'Teaching: previous step'};
   if(m = p.match(/teach me\s+(?:where\s+)?(.+)/i))
     return {action:'teach_at', instruction:m[1], text:m[1], risk:'medium', label:`Teach: ${m[1]}`};
+  if(/^(undo|undo that|undo last( action)?)$/i.test(p.trim()))
+    return {action:'undo_last', risk:'medium', label:'Undo last action'};
+  if(/^(list displays|displays|monitors|list monitors)$/i.test(low.trim()))
+    return {action:'list_displays', risk:'low', label:'List displays'};
+  if(/watch mode|watch status/.test(low))
+    return {action:'watch_status', risk:'low', label:'Watch mode status'};
+  const api = appApis.routeAppApi(p);
+  if(api) return {action:'app_api', app:api.app, params:api.params, risk:'high',
+    label:`App API: ${api.app}`};
   const routed = skills.routeSkill(p);
   if(routed) return {action:'app_skill', skill:routed.skill, title:routed.title,
     params:routed.params, instruction:routed.instruction,

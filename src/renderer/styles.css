@@ -26,3 +26,17 @@ button{cursor:pointer}#sendBtn,#micBtn{border-radius:999px;border:0;padding:10px
 #streamBtn{border-radius:999px;border:0;padding:10px 14px;background:#2c2c2e;color:#fff}
 #streamBtn.on{background:#ff453a}
 #streamDot{color:#ff453a;font-size:12px;font-weight:700;animation:pulse 1s infinite}
+
+#pill{transition:transform .25s ease,border-color .25s ease}
+#pill:hover{transform:scale(1.03)}
+#dot{transition:background .2s ease}
+#dot.idle{animation:breathe 3s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.55;transform:scale(.85)}}
+#panel{animation:panelIn .25s ease-out}
+@keyframes panelIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.msg{animation:msgIn .2s ease-out}
+@keyframes msgIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+#transcript{color:#ffd60a;font-size:13px;min-height:18px;margin-top:6px;white-space:pre-wrap}
+#row2{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#aeaeb2}
+#row2 button,#displaySel{border-radius:999px;border:0;padding:7px 12px;background:#2c2c2e;color:#fff}
+#watchBtn.on,#liveBtn.on{background:#ff453a}

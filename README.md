@@ -7,7 +7,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.5.0).
+> **Honest status:** this is the cross-platform Electron build (v0.6.0).
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -21,7 +21,7 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Talk, it does the task hands-off | ✅ Push-to-talk (hold mic) + text; multi-step plan → tools → verified summary |
 | Chained / "in the meantime" tasks | ✅ FIFO task queue; parallel swarm steps (max 4), cursor actions serialised by mutex |
 | Opens apps / websites live | ✅ Open URL, per-OS open-app map (Omarchy + Windows), approval-gated |
-| Sees screen (live stream + screenshot vision) | ✅ Live stream: renderer `getDisplayMedia` video → adaptive sampler (`OPENSKY_STREAM_FPS`, motion-diff skip, downscale) → latest-frame cache with fps/latency metrics; vision loop uses fresh streamed frames, falls back to `desktopCapturer` screenshot. Privacy: user-started in pill (● LIVE), auto-stops on takeover/Stop/quit, memory only. ⚠️ Sampled frames, not model-native live video; primary display; untested on laptop portal |
+| Sees screen (live stream + screenshot vision) | ✅ Live stream: renderer `getDisplayMedia` video → adaptive sampler (`OPENSKY_STREAM_FPS`, motion-diff skip, downscale) → latest-frame cache with fps/latency metrics; vision loop uses fresh streamed frames, falls back to `desktopCapturer` screenshot. Privacy: user-started in pill (● LIVE), auto-stops on takeover/Stop/quit, memory only. ⚠️ Sampled frames, not model-native live video; multi-monitor picker in pill; untested on laptop portal |
 | Click/type in any app (Premiere, Illustrator…) | ✅/⚠️ Real hands loop + **app skills** (video editor import/cut/captions/export, design draw/layer-mask, email compose/format, browser/YouTube subscriptions/comments, messaging draft, files find/open): structured vision-guided recipes with verification + approval points, no hardcoded pixels. Backends: cua-driver MCP/CLI, else ydotool/xdotool (Linux), PowerShell+user32 (Windows), cliclick/osascript (macOS). Needs backend + vision key; untested on laptop yet |
 | Browser control | ⚠️ agent-browser adapter: opens URLs if installed; instruction template via env |
 | Research / YouTube search | ⚠️ agent-reach adapter if installed; honest held-query error otherwise |
@@ -37,6 +37,14 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | Files | ✅ Workspace-jailed list/read/write/search; traversal blocked + tested |
 | Shell | ✅ Allowlist only (`echo pwd whoami hostname date time ls dir node --version`), implemented as cross-platform built-ins (cmd.exe built-ins have no .exe), no shell spawned, approval-gated |
 | Audit | ✅ Append-only `logs/audit.log` (gitignored) |
+| Live voice+video duplex | ⚠️ Gemini Live full duplex (`OPENSKY_GEMINI_LIVE=1`): mic 16k PCM streaming + frames together, live transcript, barge-in, session-resume reconnect; audio reply only if `OPENSKY_LIVE_AUDIO_REPLY=1` + voice-reply ticked (silent default). Needs key + laptop mic test |
+| Watches screen, suggests | ✅ Watch mode (`OPENSKY_WATCH=1` + stream): relevant-change suggestions with idle-CPU guard/cooldown/budget — advisory only, never acts without instruction |
+| Accessibility grounding | ⚠️ Optional UIA (Windows) / AT-SPI (Linux, pyatspi) / AX (macOS) element snap for vision coords; timeout+cache+backoff, vision-only fallback |
+| Multi-monitor | ✅ Display picker in pill, per-display capture/stream/overlay/coordinate mapping incl. negative origins |
+| App APIs | ⚠️ Premiere/Illustrator ExtendScript templates, Gmail/WhatsApp MCP/webhook payloads (draft default), browser CDP via agent-browser; runs only approved + runner configured, else template handed back |
+| Undo | ✅ `undo` / ↩ button: write_file restore, trash-delete restore, Ctrl+Z for app actions (proof = key sent); no inverse = honest cannot-undo |
+| Ghost cursor | ✅ Preview marker shows click target before hands move (`OPENSKY_GHOST_CURSOR_MS`, off switch) |
+| Installer / CI | ✅ electron-builder NSIS + AppImage config verified (`npm run verify:builder`); GitHub Actions builds Windows/Linux artifacts (`.github/workflows/build.yml`) |
 | Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
 
 ## Clone and run
@@ -181,6 +189,8 @@ matter what the model asks for.
   fps/latency + connector state; takeover/Stop auto-stops the stream
 - `run echo hello` → approval → allowlisted shell only
 - While a task works: move the mouse / press Esc → it lets go
+- `list displays`, `undo`, `premiere script import clip.mp4`
+- 🎧 live (Gemini Live duplex), 👁 watch (suggestions only), display picker
 
 ## Voice
 Silent by default (STT only), matching the laptop build. Hold the mic
@@ -203,8 +213,8 @@ coords) → your approval (bounded session, max steps) → hands gestures
 back-to-back → adaptive settle (poll diff until change) → one
 visual-diff proof per batch → adapt/retry**. A step is verified only with
 backend success **and** a post-action screenshot. Mouse takeover / Esc /
-Stop aborts; our own cursor moves don't count as takeover. Screenshot-
-first: no AT-SPI/X11 element probing. Frames are cached in memory only,
+Stop aborts; our own cursor moves don't count as takeover. Screenshot-first, with optional accessibility grounding
+(UIA/AT-SPI/AX snap, timeout+backoff, vision-only fallback). Frames are cached in memory only,
 never saved to disk by default.
 
 Try: `what is on my screen` (approval → capture metadata),
@@ -237,7 +247,7 @@ Hands backends, in priority order:
 Honest limits: Wayland/Hyprland screen capture goes through the
 xdg-desktop-portal — Electron may prompt for consent, and some
 compositors return empty thumbnails; grant the portal permission if
-asked. Capture is the primary display only. Gestures are coordinate-
+asked. Capture uses the display picked in the pill (primary by default). Gestures are coordinate-
 based (vision can misclick; approval + takeover + max-steps bound the
 damage). This phase is unit-tested with mocked capture/backend/provider
 on Linux; it has **not yet been run on a real Linux/Windows
@@ -277,6 +287,46 @@ burns quota on every racer), `OPENSKY_OPENCODE_SERVE=auto|off`,
 `OPENSKY_GEMINI_FAST_MODEL=gemini-2.5-flash`. Dashboard in the pill
 shows stream fps/age plus last brain/step ms.
 
+## Skydive parity (v0.6)
+
+- **Gemini Live full duplex:** set `OPENSKY_GEMINI_LIVE=1` + `GEMINI_API_KEY`,
+  click **🎧 live** in the pill. Mic audio (16 kHz PCM) and screen frames
+  stream together over one WebSocket; live transcript shows in the pill;
+  talking barges in (playback flush + activity signal). Audio replies play
+  only with `OPENSKY_LIVE_AUDIO_REPLY=1` **and** voice-reply ticked —
+  silent by default. Session-resumption handle is stored and replayed on
+  reconnect (`goAway`/drop, backoff, `OPENSKY_LIVE_MAX_RECONNECTS`).
+  Failure falls back to Gemini Flash REST / OpenCode.
+- **Watch mode:** `OPENSKY_WATCH=1` (or 👁 watch button) + stream on.
+  Relevant changes (keywords/diff) become quiet suggestions; idle-CPU
+  guard, cooldown, and hourly budget keep it cheap. It **never acts**
+  without your instruction/approval.
+- **Accessibility grounding:** `OPENSKY_A11Y=1` snaps vision click coords
+  to real UI elements (Windows UIA via PowerShell, Linux AT-SPI via
+  python3/pyatspi, macOS AX via osascript). Probes time out fast, cache,
+  and back off when dead — vision-only is always the fallback.
+- **Multi-monitor:** pick the display in the pill (`list displays` in
+  chat); capture, stream, teaching/ghost overlay, and hands all map to
+  that display, including monitors left of/above primary.
+- **App APIs:** `premiere script import clip.mp4`, `illustrator script
+  draw clock`, Gmail/WhatsApp payloads, browser CDP snapshot commands.
+  Approved + runner configured (`OPENSKY_APP_API_MCP=server:tool` or
+  `OPENSKY_APP_API_WEBHOOK_URL`) runs it; otherwise you get the template
+  (e.g. `.jsx` to run in the app) and nothing is claimed done.
+- **Undo + ghost cursor:** `undo` restores writes/deletes or sends
+  Ctrl+Z in-app; a ghost marker previews each click target first.
+- **Release:** `npm run verify:builder`; GitHub Actions
+  (`.github/workflows/build.yml`) tests + builds Windows NSIS and Linux
+  AppImage artifacts on push/PR.
+
+Honest parity estimate: **~75%** of the Skydive feature surface in code
+(pill, voice, stream, hands, skills, teaching, safety, connectors,
+watch, undo, multi-monitor, installers). Remaining gaps are mostly
+real-hardware/model proof: no laptop GUI/mic/portal test yet, Live
+latency/model availability depends on Google, native app APIs need
+runners installed, and Skydive's model-native continuous video+voice
+reasoning is still ahead of sampled frames + per-step decisions.
+
 ## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
 argv templates are env-configurable because these CLIs evolve:
@@ -303,7 +353,13 @@ src/renderer/          Pill + chat, push-to-talk, approval modal, teach overlay
 src/agent/planner.js   Mock planner (chained/parallel) + provider dispatch
 src/agent/providers.js OpenCode/Gemini/OpenRouter/OpenAI-compatible, 429/503 failover
 src/agent/opencode.js  OpenCode free models: discovery, free-only, rotation, serve reuse, vision -f
-src/agent/gemini-live.js Gemini Live WebSocket vision (optional, env-gated)
+src/agent/gemini-live.js Gemini Live full duplex: PCM audio+frames, resume/reconnect
+src/agent/audio.js     PCM16/resample/playback-queue primitives (16k in, 24k out)
+src/agent/watcher.js   Continuous watch: relevant-change suggestions, idle guard
+src/agent/accessibility.js UIA/AT-SPI/AX probe (timeout/cache/backoff) + coord snap
+src/agent/displays.js  Multi-monitor normalize/pick/map/overlay geometry
+src/agent/app-apis.js  Premiere/Illustrator/Gmail/WhatsApp/CDP templates + runners
+src/agent/undo.js      Undo stack + inverse actions
 src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
@@ -341,20 +397,16 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands + OpenCode (fake binary) + v0.5 speed
+                # + Windows parity + vision/hands + OpenCode + v0.5 speed + v0.6 parity (all mocked)
 npm run bench   # mock-provider latency table (local overhead)
 ```
 
 ## Roadmap
-1. Verify stream+vision+hands GUI on real Omarchy/Hyprland + Windows;
-   tune stream fps/capture/settle on real hardware; multi-monitor.
-2. Model-native live voice+video (Gemini Live audio in/out, wake word) —
-   v0.5 Live is sampled frames + text actions over one WebSocket.
-3. Native app APIs where available (Premiere/Illustrator scripting,
-   Gmail/WhatsApp connectors) instead of vision-only skills.
-4. Local voice sidecar in renderer (faster-whisper), wake word,
-   Hyprland layer-shell pill, per-app allowlist for hands.
-5. Multi-agent planner/workers behind the one pill.
+1. Verify GUI/mic/stream/Live/hands on real Linux/Hyprland + Windows
+   hardware; tune fps/capture/settle/ghost timing there.
+2. Wake word + local voice sidecar in renderer (faster-whisper).
+3. Per-app allowlist for hands; signed installers + auto-update.
+4. Multi-agent planner/workers behind the one pill.
 
 ## Licence
 MIT — see [LICENSE](LICENSE).

@@ -8,8 +8,10 @@ body{margin:0;background:transparent;font-family:system-ui,sans-serif;overflow:h
 #box{position:absolute;transform:translate(-50%,0);background:rgba(255,214,10,.95);color:#111;
   padding:14px 20px;border-radius:16px;font-size:24px;font-weight:700;max-width:70vw;text-align:center;
   box-shadow:0 10px 40px rgba(0,0,0,.4)}
+#ghost{position:absolute;font-size:44px;transform:translate(-10%,-10%);filter:drop-shadow(0 2px 8px #000);animation:ghostIn .35s ease-out}
+@keyframes ghostIn{from{transform:translate(60px,60px) scale(1.4);opacity:0}to{transform:translate(-10%,-10%) scale(1);opacity:1}}
 #arrow{position:absolute;transform:translate(-50%,0);font-size:56px;color:#ffd60a;text-shadow:0 2px 10px #000}
-</style></head><body><div id="ring"></div><div id="shape" hidden></div><div id="box"></div><div id="arrow">⬇</div>
+</style></head><body><div id="ring"></div><div id="ghost" hidden>➤</div><div id="shape" hidden></div><div id="box"></div><div id="arrow">⬇</div>
 <script>
 // x/y/w/h are norm1000 screen coordinates. shape: ring|box|arrow|highlight.
 // Teaching sequences pass step/total; guidance only, overlay is click-through.
@@ -30,5 +32,8 @@ if(shape==='box'||shape==='highlight'){
   shapeEl.style.height=(Number(q.get('h')||90)/10)+'vh';
 }
 if(shape==='ring') arrow.hidden=false;
+if(shape==='ghost'){ ring.hidden=true; arrow.hidden=true;
+  const g=document.getElementById('ghost'); g.hidden=false;
+  g.style.left=x/10+'vw'; g.style.top=y/10+'vh'; }
 </script>
 </body></html>

@@ -11,6 +11,10 @@ const vision = require('../src/agent/vision');
 const speed = require('../src/agent/speed');
 const safety = require('../src/agent/safety');
 const { runComputerUse } = require('../src/agent/computer-use');
+const audio = require('../src/agent/audio');
+const a11y = require('../src/agent/accessibility');
+const displays = require('../src/agent/displays');
+const { ScreenWatcher } = require('../src/agent/watcher');
 
 async function bench(name, n, fn){
   // warmup
@@ -85,6 +89,24 @@ function frame(v){
   rows.push({name:`provider race winner=${race.winner}`, n:1,
     total_ms:Math.round((performance.now()-t0)*10)/10,
     per_op_ms:Math.round((performance.now()-t0)*1000)/1000});
+
+  // v0.6: audio PCM, a11y snap, display mapping, watcher ingest
+  const mic = new Float32Array(4096).fill(0.25);
+  rows.push(await bench('mic PCM 4096@48k -> 16k base64', 2000,
+    ()=>audio.micChunkToLivePart(mic, 48000)));
+  const els = Array.from({length:200},(_,i)=>({name:'el'+i,role:'Button',
+    x:(i%20)*50,y:Math.floor(i/20)*50,width:40,height:40,cx:(i%20)*50+20,cy:Math.floor(i/20)*50+20}));
+  rows.push(await bench('a11y snap (200 elements)', 2000,
+    ()=>a11y.snapToElement({action:'click',x:500,y:250}, els, {bounds:{x:0,y:0,width:1000,height:1000}})));
+  const dlist = displays.normalizeDisplays([
+    {id:2,bounds:{x:-1920,y:0,width:1920,height:1080}},
+    {id:1,bounds:{x:0,y:0,width:2560,height:1440},scaleFactor:1.25}],1);
+  rows.push(await bench('multi-monitor global->norm', 5000,
+    ()=>displays.globalToNorm(dlist,-960,540)));
+  const watcher = new ScreenWatcher({enabled:true, minIntervalMs:0, cooldownMs:0});
+  let wi=0; const wf=[frame(10),frame(220)];
+  rows.push(await bench('watcher ingest (diff+guard)', 200,
+    ()=>watcher.ingest(wf[wi++%2], Date.now()+wi*10000)));
 
   console.log('\nopensky bench (mock providers, local overhead only)\n');
   console.log('benchmark'.padEnd(52), 'n'.padStart(6), 'total ms'.padStart(10), 'per-op ms'.padStart(10));

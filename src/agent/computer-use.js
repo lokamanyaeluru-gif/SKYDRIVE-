@@ -4,6 +4,7 @@ const hands = require('./hands');
 const vision = require('./vision');
 const providers = require('./providers');
 const speed = require('./speed');
+const accessibility = require('./accessibility');
 const { audit } = require('./audit');
 // Screenshot/stream-first computer-use loop (v0.5 speed):
 // observe -> vision decides 1..N batched actions -> SafetyGate session ->
@@ -63,7 +64,7 @@ async function runComputerUse(step, ctx){
     if(cropRegion && frame.cropped) batch = batch.map(a=>vision.remapCropAction(a, cropRegion));
     const batchResults = [];
     let terminal = null;
-    for(const a of batch){
+    for(let a of batch){
       if(a.action==='done' || a.done){ terminal = {kind:'done', a}; break; }
       if(a.action==='fail'){ terminal = {kind:'fail', a}; break; }
       if(a.action==='teach'){
@@ -74,11 +75,31 @@ async function runComputerUse(step, ctx){
       if(!safety.consumeApproval(session))
         return finish(false,`Approval session limit reached (${session.limit} actions). Ask again to continue.`,history,decision);
       if(safety.isAborted()) return finish(false,'Stopped by you. I let go.',history,decision);
+      // Accessibility grounding: snap vision coords to a real UI element
+      // when a tree is available; dead probes back off fast (vision-only).
+      let grounded = null;
+      if(ctx.a11y !== false && accessibility.enabled(env) &&
+         (ctx.a11yProbe || ctx.a11yRunner || ctx.a11y === true ||
+          ['1','on','true','yes'].includes(String(env.OPENSKY_A11Y||'').toLowerCase().trim()))){
+        try{
+          const probe = ctx.a11yProbe || (ctx._a11yProbe || (ctx._a11yProbe = new accessibility.A11yProbe({env, platform:ctx.platform, runner:ctx.a11yRunner, whichFn:ctx.whichFn})));
+          const g = await probe.ground(a, frame.display);
+          if(g.grounded){ grounded = g; a = g.action; }
+        }catch(_){ /* vision-only fallback */ }
+      }
+      // Ghost-cursor preview: show where the click will land first.
+      if(typeof ctx.previewAction === 'function' && a.x != null){
+        try{ await ctx.previewAction(a, frame); }catch(_){}
+        const ghostMs = Number(env.OPENSKY_GHOST_CURSOR_MS ?? 350);
+        if(ghostMs > 0 && ctx.ghostDelay !== false)
+          await new Promise(r=>setTimeout(r, Math.min(ghostMs, 2000)));
+        if(safety.isAborted()) return finish(false,'Stopped by you at ghost preview. I let go.',history,decision);
+      }
       safety.setAgentActing(true);
       let result;
       try{ result = await perform(a, frame); }
       catch(e){ result = {ok:false,message:String(e.message||e)}; }
-      batchResults.push({a, result});
+      batchResults.push({a, result, grounded});
       actionsDone++;
       if(!result || !result.ok) break;
       if(safety.isAborted()) break;
@@ -104,7 +125,7 @@ async function runComputerUse(step, ctx){
     safety.setAgentActing(false);
     const after = settled.frame, diff = settled.diff;
     speed.latencyStats.record('step', Date.now()-stepT0 + (brainMs||0));
-    for(const {a, result} of batchResults){
+    for(const {a, result, grounded} of batchResults){
       const verified = !!(result && result.ok && after);
       const entry = {step:history.length+1, action:a.action, x:a.x,y:a.y,x2:a.x2,y2:a.y2,
         text:a.action==='type_text'?String(a.text||'').slice(0,80):undefined,
@@ -115,7 +136,9 @@ async function runComputerUse(step, ctx){
         diff_method:diff?diff.method:null,
         change_region:diff&&diff.region?{x:diff.region.x,y:diff.region.y,x2:diff.region.x2,y2:diff.region.y2}:null,
         frame_hash:after?(after.hash||vision.hashFrame(after)):null,
-        frame_source:(after&&after.source)||'screenshot'};
+        frame_source:(after&&after.source)||'screenshot',
+        a11y_grounded: grounded ? {name:grounded.element.name, role:grounded.element.role, snapped_px:grounded.snappedPx} : null,
+        display_id: frame.display && frame.display.id != null ? String(frame.display.id) : null};
       history.push(entry);
       audit(ctx.root||'.',{event:'computer_use_action',instruction:instruction.slice(0,200),...entry});
     }

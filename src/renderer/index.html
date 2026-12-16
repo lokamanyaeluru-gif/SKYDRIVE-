@@ -7,6 +7,13 @@
   <header><strong>opensky</strong><span id="state">idle</span>
     <button id="stopBtn" title="Emergency stop (Esc)">■ Stop</button></header>
   <div id="dash" title="Stream fps · latency · provider/backend via status">stream: off · latency: —</div>
+  <div id="transcript" aria-live="polite" title="Live transcript"></div>
+  <div id="row2">
+    <label>display <select id="displaySel" title="Capture/stream display"></select></label>
+    <button id="watchBtn" title="Watch mode: suggest on relevant screen changes, never act alone">👁 watch</button>
+    <button id="liveBtn" title="Gemini Live full duplex (needs OPENSKY_GEMINI_LIVE=1 + GEMINI_API_KEY)">🎧 live</button>
+    <button id="undoBtn" title="Undo last action where possible">↩ undo</button>
+  </div>
   <div id="log" aria-live="polite"></div>
   <div id="row">
     <button id="micBtn" title="Hold to talk (push-to-talk), release to send">🎙</button>

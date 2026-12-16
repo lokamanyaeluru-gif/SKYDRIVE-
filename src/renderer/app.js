@@ -177,3 +177,102 @@ async function refreshDash(){
   }catch(_){}
 }
 log('Hey, I\'m opensky. Say the word — I\'ll do it, ask before sending/deleting/paying, and let go the moment you move the mouse or press Esc. Silent by default; tick "voice reply" if you want me to talk.');
+
+// --- v0.6: displays, watch suggestions, undo, Gemini Live duplex ---
+async function refreshDisplays(){
+  try{ const r=await window.opensky.displays(); const sel=$('displaySel');
+    sel.innerHTML='';
+    for(const d of (r.displays||[])){ const o=document.createElement('option');
+      o.value=d.id; o.textContent=d.label+(d.primary?' (primary)':'')+` ${d.bounds.width}x${d.bounds.height}`;
+      if(String(d.id)===String(r.selected)) o.selected=true; sel.appendChild(o); }
+  }catch(_){}
+}
+$('displaySel').addEventListener('change', async()=>{
+  const r=await window.opensky.displaySelect($('displaySel').value);
+  log('Display selected: '+(r.selected||$('displaySel').value)+' (capture/stream/overlay use it)');
+});
+refreshDisplays();
+let watchOn=false;
+$('watchBtn').addEventListener('click', async()=>{
+  const r=await window.opensky.watch(!watchOn); watchOn=!!(r.stats&&r.stats.enabled);
+  $('watchBtn').classList.toggle('on',watchOn);
+  log(watchOn?'👁 Watch mode ON — I will suggest on relevant changes, never act alone. Start stream too.'
+             :'Watch mode off.');
+});
+window.opensky.onSuggestion((s)=>{ log('👁 Suggestion: '+s.text); });
+$('undoBtn').addEventListener('click', ()=>{ $('input').value='undo'; run(); });
+
+// Gemini Live: mic -> 16k PCM chunks -> main -> Live WS; Live 24k PCM
+// -> playback queue ONLY when voice reply ticked (silent by default).
+let liveOn=false, liveStream=null, liveCtx=null, liveNode=null;
+let playCtx=null, playNextAt=0, playGeneration=0;
+function floatToPcm16Base64(samples, fromRate){
+  const ratio=fromRate/16000, outLen=Math.max(1,Math.round(samples.length/ratio));
+  const buf=new ArrayBuffer(outLen*2), view=new DataView(buf);
+  for(let i=0;i<outLen;i++){ const pos=i*ratio, lo=Math.floor(pos),
+      hi=Math.min(samples.length-1,lo+1), frac=pos-lo;
+    let s=samples[lo]*(1-frac)+samples[hi]*frac; s=Math.max(-1,Math.min(1,s));
+    view.setInt16(i*2, s<0?Math.round(s*32768):Math.round(s*32767), true); }
+  let bin=''; const bytes=new Uint8Array(buf);
+  for(let i=0;i<bytes.length;i+=8192) bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(bin);
+}
+async function startLive(){
+  const r=await window.opensky.liveStart({audioReply:$('tts').checked});
+  if(!r.ok){ log('Live not started: '+r.message); return; }
+  try{
+    liveStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    liveCtx=new (window.AudioContext||window.webkitAudioContext)();
+    const src=liveCtx.createMediaStreamSource(liveStream);
+    liveNode=liveCtx.createScriptProcessor(4096,1,1);
+    let speaking=false,lastLoud=0;
+    liveNode.onaudioprocess=(e)=>{
+      const samples=e.inputBuffer.getChannelData(0);
+      let sum=0; for(const v of samples) sum+=v*v;
+      const rms=Math.sqrt(sum/samples.length), now=Date.now();
+      if(rms>=0.02){ lastLoud=now;
+        if(!speaking){ speaking=true; flushPlayback(); // barge-in
+          window.opensky.liveBargeIn().catch(()=>{});
+          if(working) stopAll('barge-in: you started talking'); } }
+      else if(speaking && now-lastLoud>=550){ speaking=false;
+        window.opensky.liveActivityEnd().catch(()=>{}); }
+      window.opensky.liveAudioChunk({mimeType:'audio/pcm;rate=16000',
+        data:floatToPcm16Base64(samples, liveCtx.sampleRate)}).catch(()=>{});
+    };
+    src.connect(liveNode); liveNode.connect(liveCtx.destination);
+    liveOn=true; $('liveBtn').classList.add('on'); setState('listening');
+    log('🎧 Gemini Live ON (mic streaming'+($('tts').checked?', voice reply on':', silent reply')+').');
+  }catch(e){ log('Live mic failed: '+e.message); }
+}
+function stopLive(){
+  liveOn=false; $('liveBtn').classList.remove('on'); flushPlayback();
+  if(liveNode){ try{liveNode.disconnect();}catch(_){} liveNode=null; }
+  if(liveStream){ liveStream.getTracks().forEach(tr=>tr.stop()); liveStream=null; }
+  if(liveCtx){ liveCtx.close().catch(()=>{}); liveCtx=null; }
+  setState('idle'); log('Gemini Live mic off.');
+}
+$('liveBtn').addEventListener('click', ()=> liveOn?stopLive():startLive());
+function flushPlayback(){ playGeneration++; playNextAt=0;
+  if(window.speechSynthesis) speechSynthesis.cancel(); }
+window.opensky.onLiveInterrupted(()=>flushPlayback());
+window.opensky.onLiveTranscript((tr)=>{
+  const text=[tr.input?('you: '+tr.input):'', tr.output?('opensky: '+tr.output):'']
+    .filter(Boolean).join('\n');
+  if(text) $('transcript').textContent=text;
+});
+window.opensky.onLiveAudio((part)=>{
+  if(!$('tts').checked) return; // silent by default
+  try{
+    playCtx=playCtx||new (window.AudioContext||window.webkitAudioContext)({sampleRate:24000});
+    const bin=atob(part.data), bytes=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    const n=Math.floor(bytes.length/2), buf=playCtx.createBuffer(1,n,24000);
+    const ch=buf.getChannelData(0), view=new DataView(bytes.buffer);
+    for(let i=0;i<n;i++){ const v=view.getInt16(i*2,true); ch[i]=v<0?v/32768:v/32767; }
+    const src=playCtx.createBufferSource(); src.buffer=buf; src.connect(playCtx.destination);
+    const gen=playGeneration, startAt=Math.max(playCtx.currentTime, playNextAt);
+    playNextAt=startAt+buf.duration;
+    src.start(startAt);
+    if(gen!==playGeneration) try{src.stop();}catch(_){}
+  }catch(_){}
+});

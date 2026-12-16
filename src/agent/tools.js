@@ -13,6 +13,9 @@ const connectors = require('./connectors');
 const teaching = require('./teaching');
 const speed = require('./speed');
 const geminiLive = require('./gemini-live');
+const appApis = require('./app-apis');
+const displays = require('./displays');
+const { inverseFor } = require('./undo');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -173,6 +176,10 @@ async function execute(step, ctx){
         '\nconnectors:\n' + connectors.connectorStatus(ctx.env) +
         '\nscreen stream: ' + (ctx.streamStats ? JSON.stringify(ctx.streamStats()) : 'not active (start it in the pill)') +
         '\nlatency: ' + (ctx.latency ? JSON.stringify(ctx.latency()) : 'no voice task yet') +
+        '\ndisplays: ' + (ctx.listDisplays ? displays.describeDisplays(ctx.listDisplays()) : 'primary only in this context') +
+        '\nwatch mode: ' + (ctx.watchStats ? JSON.stringify(ctx.watchStats()) : 'off (OPENSKY_WATCH=1 + stream on; suggestions only, never acts alone)') +
+        '\naccessibility grounding: ' + (ctx.a11yStatus || 'optional (OPENSKY_A11Y=1; UIA/AT-SPI/AX snap, vision-only fallback)') +
+        '\nundo: ' + (ctx.undoStack ? ctx.undoStack.describe() : 'nothing recorded in this context') +
         '\n' + voice.detect().message};
     }
     case 'observe_screen': {
@@ -223,9 +230,13 @@ async function execute(step, ctx){
     }
     case 'write_file': {
       const file = safeJoin(workspaceRoot(root), step.path);
+      const before = fs.existsSync(file)
+        ? {existed:true, content:fs.readFileSync(file,'utf8')} : {existed:false};
       fs.mkdirSync(path.dirname(file), {recursive:true});
       fs.writeFileSync(file, String(step.content ?? ''));
-      return {ok:true, proof:'fs-write:'+fs.statSync(file).size+'B', message:`Wrote ${step.path} (${fs.statSync(file).size} bytes) in the workspace folder.`};
+      const r = {ok:true, proof:'fs-write:'+fs.statSync(file).size+'B', message:`Wrote ${step.path} (${fs.statSync(file).size} bytes) in the workspace folder.`};
+      if(ctx.undoStack) ctx.undoStack.push(inverseFor(step, r, before));
+      return r;
     }
     case 'shell': return runShell(step.command, ctx);
     case 'remember': return {ok:true, proof:'memory-append', message: memory.remember(root, step.text)};
@@ -299,8 +310,63 @@ async function execute(step, ctx){
         message: hits.length ? hits.slice(0,20).join('\n')
           : `No file matching "${step.query||step.file}" in workspace${dl?' or Downloads':''}. Set OPENSKY_DOWNLOADS_DIR to search Downloads.`};
     }
-    case 'send': case 'delete': case 'pay':
-      return connectors.runConnector(step, ctx);
+    case 'app_api': {
+      const r = await appApis.runAppApi(step, ctx);
+      if(r.ok && ctx.undoStack) ctx.undoStack.push({kind:'app_undo_key', label:'app_api '+step.app});
+      return r;
+    }
+    case 'list_displays': {
+      if(!ctx.listDisplays) return {ok:false, configured:false,
+        message:'Display list is not wired in this context (needs the Electron app).'};
+      const list = displays.normalizeDisplays(ctx.listDisplays());
+      return {ok:true, proof:'displays:'+list.length, displays:list,
+        message:displays.describeDisplays(list)};
+    }
+    case 'watch_status': {
+      const s = ctx.watchStats ? ctx.watchStats() : null;
+      return {ok:true, proof:'watch-status',
+        message:s ? 'watch mode: '+JSON.stringify(s)
+                  : 'watch mode off in this context (OPENSKY_WATCH=1 + stream on; suggestions only)'};
+    }
+    case 'undo_last': {
+      if(!ctx.undoStack || !ctx.undoStack.size)
+        return {ok:false, verified:false, message:'Nothing undoable recorded. Nothing was changed.'};
+      const item = ctx.undoStack.pop();
+      if(item.kind === 'write_file'){
+        const file = safeJoin(workspaceRoot(root, ctx.env), item.path);
+        if(item.existed){ fs.mkdirSync(path.dirname(file),{recursive:true});
+          fs.writeFileSync(file, item.previousContent ?? '');
+          return {ok:true, proof:'undo-write:'+item.path, message:`Undid write: restored previous ${item.path}.`}; }
+        const trashDir = path.join(workspaceRoot(root, ctx.env), '.trash');
+        fs.mkdirSync(trashDir,{recursive:true});
+        if(fs.existsSync(file)) fs.renameSync(file, path.join(trashDir,
+          new Date().toISOString().replace(/[:.]/g,'-')+'-undo-'+path.basename(file)));
+        return {ok:true, proof:'undo-write-trash:'+item.path,
+          message:`Undid write: moved created ${item.path} to workspace .trash.`};
+      }
+      if(item.kind === 'delete'){
+        const ws = workspaceRoot(root, ctx.env);
+        const from = safeJoin(ws, item.trashPath), to = safeJoin(ws, item.path);
+        if(!fs.existsSync(from)) return {ok:false, verified:false,
+          message:`Cannot undo delete: ${item.trashPath} no longer in workspace trash.`};
+        fs.mkdirSync(path.dirname(to),{recursive:true}); fs.renameSync(from,to);
+        return {ok:true, proof:'undo-delete:'+item.path, message:`Undid delete: restored ${item.path}.`};
+      }
+      if(item.kind === 'app_undo_key'){
+        // Best effort Ctrl+Z in the focused app; proof = key sent only.
+        const perform = ctx.performGesture || ((g)=>hands.performGesture(g, ctx));
+        const r = await perform({action:'hotkey', keys:['ctrl','z'], reason:'undo last action'});
+        return r && r.ok
+          ? {ok:true, proof:'undo-key-sent', message:`Sent Ctrl+Z to undo (${item.label}). Check the app — content undo is app-dependent.`}
+          : {ok:false, verified:false, message:'Undo key could not be sent: '+((r&&r.message)||'no hands backend')};
+      }
+      return {ok:false, verified:false, message:`No inverse recorded for ${item.kind}. Nothing was changed.`};
+    }
+    case 'send': case 'delete': case 'pay': {
+      const r = await connectors.runConnector(step, ctx);
+      if(r.ok && ctx.undoStack) ctx.undoStack.push(inverseFor(step, r));
+      return r;
+    }
     default: return {ok:false, message:`Unknown action: ${step.action}`};
   }
 }

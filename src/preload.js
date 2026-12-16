@@ -12,7 +12,19 @@ contextBridge.exposeInMainWorld('opensky', {
   streamStop: ()=>ipcRenderer.invoke('opensky:stream_stop'),
   streamFrame: (frame)=>ipcRenderer.invoke('opensky:stream_frame', frame),
   streamStats: ()=>ipcRenderer.invoke('opensky:stream_stats'),
+  displays: ()=>ipcRenderer.invoke('opensky:displays'),
+  displaySelect: (id)=>ipcRenderer.invoke('opensky:display_select', id),
+  watch: (on)=>ipcRenderer.invoke('opensky:watch', on),
+  liveStart: (opts)=>ipcRenderer.invoke('opensky:live_start', opts),
+  liveAudioChunk: (part)=>ipcRenderer.invoke('opensky:live_audio_chunk', part),
+  liveBargeIn: ()=>ipcRenderer.invoke('opensky:live_barge_in'),
+  liveActivityEnd: ()=>ipcRenderer.invoke('opensky:live_activity_end'),
+  liveStatus: ()=>ipcRenderer.invoke('opensky:live_status'),
   resize: (expanded)=>ipcRenderer.invoke('opensky:resize', expanded),
   onTakeover: (cb)=>ipcRenderer.on('opensky:takeover', (_e, reason)=>cb(reason)),
-  onStream: (cb)=>ipcRenderer.on('opensky:stream', (_e, stats)=>cb(stats))
+  onStream: (cb)=>ipcRenderer.on('opensky:stream', (_e, stats)=>cb(stats)),
+  onSuggestion: (cb)=>ipcRenderer.on('opensky:suggestion', (_e, s)=>cb(s)),
+  onLiveAudio: (cb)=>ipcRenderer.on('opensky:live_audio', (_e, part)=>cb(part)),
+  onLiveTranscript: (cb)=>ipcRenderer.on('opensky:live_transcript', (_e, tr)=>cb(tr)),
+  onLiveInterrupted: (cb)=>ipcRenderer.on('opensky:live_interrupted', ()=>cb())
 });
