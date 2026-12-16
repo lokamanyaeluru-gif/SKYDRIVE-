@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, Tray, Menu, nativeImage, desktopCapturer, session, clipboard } = require('electron');
 const fs = require('fs'); const path = require('path');
 const planner = require('./agent/planner');
 const providers = require('./agent/providers');
@@ -183,6 +183,7 @@ function publicFrame(frame){
   if(!frame) return null;
   const {bitmap, ...rest} = frame; return rest;
 }
+const macroState = {};
 const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), showTeachOverlay,
   observe: captureScreen,
   listDisplays,
@@ -201,6 +202,8 @@ const ctx = (extra) => ({ root: ROOT, openExternal:(u)=>shell.openExternal(u), s
   streamStats: ()=> streamCache.stats(),
   latency: ()=> latency.last(),
   trashItem: (file)=> shell.trashItem(file),
+  clipboard:{readText:()=>clipboard.readText(),writeText:(s)=>clipboard.writeText(s)},
+  macroState: macroState,
   teachSequence: (seq)=>{ teachSeq = seq; const q = seq.overlayQuery();
     if(q) showTeachOverlay(q.text, Number(q.x), Number(q.y), q); },
   teachNav: (dir)=>{ if(!teachSeq) return null;

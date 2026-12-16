@@ -9,10 +9,15 @@ function speak(text){ if(!$('tts').checked || !window.speechSynthesis) return;
   speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(String(text).slice(0,300))); }
 async function toggle(force){
   expanded = force!==undefined ? force : !expanded;
-  $('panel').hidden=!expanded; $('chev').textContent=expanded?'▴':'▾';
+  $('panel').hidden=!expanded; $('pill').setAttribute('aria-expanded',String(expanded)); $('chev').textContent=expanded?'▴':'▾';
   await window.opensky.resize(expanded); if(expanded) $('input').focus();
 }
 $('pill').addEventListener('click', ()=>toggle());
+$('pill').addEventListener('keydown',(e)=>{ if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();} });
+document.addEventListener('keydown',(e)=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();toggle(true);}
+  if(e.key==='/'&&document.activeElement!==$('input')){e.preventDefault();toggle(true);}
+});
 async function stopAll(reason){
   working=false; approvalQueue=[]; $('modal').hidden=true;
   if(streamOn) stopStreamUi(); // auto-stop stream on takeover/stop

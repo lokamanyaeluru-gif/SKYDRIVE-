@@ -3,7 +3,7 @@
 // medium/high risk generally) need explicit human approval. Takeover:
 // Stop button, Esc, global shortcut, or mouse/keyboard activity while
 // working sets the abort flag checked between steps; pending approvals die.
-const APPROVAL_ACTIONS = new Set(['send','delete','pay','shell','open_app','read_file','write_file','list_files','search_files','computer_use','browser_act','observe_screen','teach_at','app_skill','teach_sequence','find_file','app_api','undo_last','browser_open','browser_snapshot','browser_click','browser_fill','browser_type','browser_press','browser_text','browser_close','find_home_file','file_index','settings_set','diagnostics_export','swarm_run']);
+const APPROVAL_ACTIONS = new Set(['send','delete','pay','shell','open_app','read_file','write_file','list_files','search_files','computer_use','browser_act','observe_screen','teach_at','app_skill','teach_sequence','find_file','app_api','undo_last','browser_open','browser_snapshot','browser_click','browser_fill','browser_type','browser_press','browser_text','browser_close','find_home_file','file_index','settings_set','diagnostics_export','swarm_run','clipboard_write','window_manage','terminal_agent','code_agent','email_connector','macro_replay','plugin_tool','annotate_screen','calendar']);
 let aborted = false, takeoverReason = null, working = false, agentActing = false;
 function requestStop(reason){ aborted = true; takeoverReason = reason || 'stop'; }
 function takeover(reason){ if(working) requestStop(reason || 'human takeover'); return aborted; }

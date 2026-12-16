@@ -7,6 +7,7 @@ const safety = require('./safety');
 const providers = require('./providers');
 const skills = require('./skills');
 const appApis = require('./app-apis');
+const i18n = require('./i18n');
 
 function mockOne(p){
   const low = p.toLowerCase(); let m;
@@ -38,6 +39,26 @@ function mockOne(p){
   if(m=p.match(/^browser\s+press\s+(\S+)$/i)) return {action:'browser_press',key:m[1],risk:'medium',label:'Browser press'};
   if(/^browser\s+(text|get text)$/i.test(low.trim())) return {action:'browser_text',risk:'medium',label:'Browser text'};
   if(m=p.match(/^(?:swarm|plan graph)\s*:\s*(.+)$/i)) return {action:'swarm_decompose',instruction:m[1],risk:'low',label:'Swarm task graph'};
+  if(/^(local models|local status|ollama status)$/i.test(low.trim())) return {action:'local_status',risk:'low',label:'Local models'};
+  if(/^(read clipboard|clipboard|paste)$/i.test(low.trim())) return {action:'clipboard_read',risk:'medium',label:'Read clipboard'};
+  if(m=p.match(/^copy(?: to clipboard)?:?\s+(.+)$/i)) return {action:'clipboard_write',text:m[1],risk:'medium',label:'Copy to clipboard'};
+  if(m=p.match(/^(focus|minimize|maximise|maximize) (?:window )?(.+)$/i)) return {action:'window_manage',op:m[1].toLowerCase().replace('maximise','maximize'),title:m[2],risk:'medium',label:'Window '+m[1]};
+  if(m=p.match(/^snap (left|right) (.+)$/i)) return {action:'window_manage',op:'snap_'+m[1].toLowerCase(),title:m[2],risk:'medium',label:'Snap window'};
+  if(/^list windows$/i.test(low.trim())) return {action:'window_manage',op:'list',risk:'low',label:'List windows'};
+  if(m=p.match(/^terminal:\s*(.+)$/i)) return {action:'terminal_agent',command:m[1],risk:'high',label:'Terminal: '+m[1]};
+  if(m=p.match(/^code:\s*(.+)$/i)) return {action:'code_agent',instruction:m[1],risk:'high',label:'Code agent'};
+  if(m=p.match(/^(?:calendar|my calendar)(?:\s+(.+))?$/i)) return {action:'calendar',op:'list',args:{query:m[1]||''},risk:'medium',label:'Calendar'};
+  if(m=p.match(/^(?:search email|email search)\s+(.+)$/i)) return {action:'email_connector',op:'search',args:{query:m[1]},risk:'medium',label:'Search email'};
+  if(/^(list macros|macros)$/i.test(low.trim())) return {action:'macro_list',risk:'low',label:'List macros'};
+  if(m=p.match(/^(?:replay|run) macro\s+(\S+)$/i)) return {action:'macro_replay',name:m[1],risk:'high',label:'Replay macro '+m[1]};
+  if(m=p.match(/^record macro\s+(\S+)$/i)) return {action:'macro_record',name:m[1],risk:'medium',label:'Record macro '+m[1]};
+  if(/^stop recording$/i.test(low.trim())) return {action:'macro_stop',risk:'medium',label:'Stop recording macro'};
+  if(/^(list plugins|plugins)$/i.test(low.trim())) return {action:'plugin_list',risk:'low',label:'List plugins'};
+  if(m=p.match(/^plugin\s+(\S+)\.(\S+)(?:\s+(.+))?$/i)){ let a={}; try{a=m[3]?JSON.parse(m[3]):{};}catch(_){a={text:m[3]};}
+    return {action:'plugin_tool',plugin:m[1],tool:m[2],args:a,risk:'high',label:'Plugin '+m[1]+'.'+m[2]}; }
+  if(m=p.match(/^(?:ocr|read screen text)(?:\s+find\s+(.+))?$/i)) return {action:'ocr_screen',query:m[1]||'',risk:'medium',label:'OCR screen'};
+  if(m=p.match(/^annotate(?: screenshot)?(?:\s+(.+))?$/i)) return {action:'annotate_screen',text:m[1]||'here',risk:'medium',label:'Annotate screenshot'};
+  if(/^(telugu phrases|phrasebook)$/i.test(low.trim())) return {action:'phrasebook',risk:'low',label:'Telugu phrasebook'};
   const api = appApis.routeAppApi(p);
   if(api) return {action:'app_api', app:api.app, params:api.params, risk:'high',
     label:`App API: ${api.app}`};
@@ -79,7 +100,7 @@ function mockOne(p){
     text:`(mock brain, no API key) I heard: "${p}". Try: "open https://example.com", "list files", "remember ...", "teach me layer masks", "status", or install OpenCode CLI (/connect for free models) or set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY for a real brain.`};
 }
 function mockPlan(prompt){
-  const p = String(prompt||'').trim();
+  const p = i18n.normalizeCommand(String(prompt||'').trim()).text;
   // Split chained tasks; "in the meantime / meanwhile / also" => parallel.
   const parts = p.split(/\s+(?:and then|then|;)\s+/i).flatMap(chunk =>
     chunk.split(/\s+(?:in the meantime|meanwhile|also)\s+/i)

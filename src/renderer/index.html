@@ -1,11 +1,11 @@
 <!doctype html><html><head><meta charset="utf-8"><title>opensky</title><link rel="stylesheet" href="styles.css"></head>
 <body>
-<div id="pill" title="opensky — click to open">
+<div id="pill" title="opensky — click to open" role="button" tabindex="0" aria-label="opensky agent, activate to open panel" aria-expanded="false">
   <span id="dot" class="idle"></span><span id="pillLabel">opensky · idle</span><span id="chev">▾</span>
 </div>
-<main id="panel" hidden>
+<main id="panel" hidden role="region" aria-label="opensky panel">
   <header><strong>opensky</strong><span id="state">idle</span>
-    <button id="stopBtn" title="Emergency stop (Esc)">■ Stop</button></header>
+    <button id="stopBtn" aria-label="Emergency stop" title="Emergency stop (Esc)">■ Stop</button></header>
   <div id="dash" title="Stream fps · latency · provider/backend via status">stream: off · latency: —</div>
   <div id="transcript" aria-live="polite" title="Live transcript"></div>
   <div id="row2">
@@ -31,18 +31,18 @@
     <button id="diagBtn">Export diagnostics</button></div>
   </section>
   <div id="swarmGraph" hidden></div>
-  <div id="log" aria-live="polite"></div>
+  <div id="log" aria-live="polite" role="log" aria-label="opensky results"></div>
   <div id="row">
-    <button id="micBtn" title="Hold to talk (push-to-talk), release to send">🎙</button>
-    <input id="input" placeholder="Say the word… e.g. open https://example.com" autocomplete="off">
-    <button id="sendBtn">Do it</button>
+    <button id="micBtn" aria-label="Hold to talk" title="Hold to talk (push-to-talk), release to send">🎙</button>
+    <input id="input" aria-label="Tell opensky what to do" placeholder="Say the word… e.g. open https://example.com" autocomplete="off">
+    <button id="sendBtn" aria-label="Run task">Do it</button>
     <button id="streamBtn" title="Start/stop live screen stream (privacy: only while on, auto-stops on takeover)">▶ stream</button>
     <span id="streamDot" hidden title="Screen is being streamed to opensky vision">● LIVE</span>
     <label id="ttsWrap" title="Silent by default"><input type="checkbox" id="tts"> voice reply</label>
   </div>
   <p class="hint">Ctrl+Alt+Space show/hide · Esc / Ctrl+Alt+Esc = stop · move mouse while working = you take over · send/delete/pay always ask first</p>
 </main>
-<div id="modal" hidden><div id="card">
+<div id="modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="modalText"><div id="card">
   <h3>Approval needed</h3><p id="modalText"></p>
   <div><button id="denyBtn">No, don't</button><button id="allowBtn">Yes, do it</button></div>
 </div></div>

@@ -7,6 +7,7 @@ const vision = require('./vision');
 const opencode = require('./opencode');
 const geminiLive = require('./gemini-live');
 const speed = require('./speed');
+const localModels = require('./local-models');
 const planCache = new speed.PlanCache({
   ttlMs: Number(process.env.OPENSKY_PLAN_CACHE_TTL_MS || 300000)});
 function configuredProviders(env, opts){
@@ -17,6 +18,7 @@ function configuredProviders(env, opts){
   if(env.GEMINI_API_KEY) all.push('gemini');
   if(env.OPENROUTER_API_KEY) all.push('openrouter');
   if(env.OPENAI_API_KEY) all.push('openai-compatible');
+  if(env.OPENSKY_LOCAL_MODEL||env.OPENSKY_LOCAL_BASE_URL||['1','on','true'].includes(String(env.OPENSKY_LOCAL||'').toLowerCase())||wanted.includes('local')) all.push('local');
   // OpenCode CLI free models: explicit OPENSKY_PROVIDER=opencode, or
   // OPENSKY_OPENCODE=on, or auto (default) when the binary is present and
   // no Gemini/OpenRouter key is configured — then it is preferred first.
@@ -46,6 +48,7 @@ function configuredProviders(env, opts){
 const SYSTEM = 'You are opensky, a desktop agent. Reply ONLY with a JSON array of steps. Each step: {"action":"chat|open_url|open_app|list_files|read_file|write_file|search_files|shell|remember|recall|research|youtube_search|browser_act|computer_use|observe_screen|teach|teach_at|status|app_api|undo_last|list_displays|watch_status|send|delete|pay","label":"short","risk":"low|medium|high","parallel":false, plus fields like url/app/path/content/command/text/query/instruction}. Mark send/delete/pay/shell/write_file as high risk. Only mark parallel:true for independent steps that do not share the screen. Never claim a step already happened.';
 async function callProvider(name, prompt, env, fetchFn, opts){
   env = env || process.env; fetchFn = fetchFn || fetch; opts = opts || {};
+  if(name==='local') return localModels.callText(SYSTEM+'\n\nTask: '+prompt, env, opts);
   if(name==='opencode')
     return opencode.callText(SYSTEM+'\n\nDo not use tools or edit files. Reply only with the JSON step array.\n\nTask: '+prompt, env, opts);
   if(name==='gemini'){
@@ -144,6 +147,7 @@ async function planWithProviders(prompt, opts){
 function prefetch(env, opts){
   env = env || process.env; opts = opts || {};
   const jobs = [];
+  jobs.push(localModels.discover(env, opts).catch(()=>null));
   if(opencode.mode(env) !== 'off' && opencode.findBinary(env, opts))
     jobs.push(opencode.discoverModels(env, opts).catch(()=>null));
   return Promise.all(jobs).then(()=>({prefetched:jobs.length}));
@@ -159,6 +163,7 @@ function dataUrlParts(dataUrl){
 async function callVisionProvider(name, frame, prompt, env, fetchFn, opts){
   env = env || process.env; fetchFn = fetchFn || fetch; opts = opts || {};
   if(name==='gemini-live') return geminiLive.callVision(frame, prompt, env, opts);
+  if(name==='local') return localModels.callVision(frame, prompt, env, opts);
   if(name==='opencode')
     return opencode.callVision(frame, prompt+'\nDo not use tools or edit files. Reply only with the action JSON for the attached screenshot.', env, opts);
   const parts = dataUrlParts(frame && frame.dataUrl);
@@ -203,7 +208,7 @@ async function decideVisionAction(frame, instruction, history, opts){
   let names = configuredProviders(env, opts);
   if(geminiLive.enabled(env)) names = ['gemini-live', ...names.filter(n=>n!=='gemini-live')];
   if(!names.length) return {action:null, brain:null, configured:false, attempts:[],
-    message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models (OPENSKY_PROVIDER=opencode). Nothing was clicked.'};
+    message:'No vision brain configured (mock has no vision). Set GEMINI_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY with a vision model, or install OpenCode CLI and /connect for free models, or run a local vision model in Ollama/LM Studio (OPENSKY_LOCAL=1). Nothing was clicked.'};
   const prompt = vision.VISION_SYSTEM + '\n\nInstruction: ' + instruction +
     (history && history.length ? '\nSteps already taken (with screen-diff proof): ' + JSON.stringify(history.slice(-8)) : '') +
     '\nReply with the next action JSON (or a short predictable batch) now.';

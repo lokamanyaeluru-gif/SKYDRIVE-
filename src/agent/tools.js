@@ -24,6 +24,14 @@ const swarm = require('./swarm');
 const updater = require('./updater');
 const sessionMod = require('./session');
 const wakeword = require('./wakeword');
+const localModels = require('./local-models');
+const voiceFast = require('./voice-fast');
+const ocr = require('./ocr');
+const toolConnectors = require('./tool-connectors');
+const macros = require('./macros');
+const plugins = require('./plugins');
+const i18n = require('./i18n');
+const annotate = require('./annotate');
 
 const SHELL_ALLOWLIST = new Set(['echo','pwd','whoami','hostname','date','time','ls','dir','node']);
 // Per-OS app specs. `candidates` are absolute paths tried before PATH
@@ -191,7 +199,10 @@ async function execute(step, ctx){
         '\nsettings: ' + JSON.stringify(ctx.settings || settingsMod.loadSettings(root, ctx.env).settings) +
         '\nwake word: ' + JSON.stringify(wakeword.sidecarStatus(ctx.env, ctx.whichFn)) +
         '\nupdate: ' + JSON.stringify(updater.updateConfig(ctx.env)) +
-        '\n' + voice.detect().message};
+        '\n' + voice.detect().message +
+        '\nfast STT: ' + (voiceFast.sttProvider(ctx.env)||'none') + ' · ' + voiceFast.ttsStatus(ctx.env,ctx).message +
+        '\nlocal models: ' + (ctx.localStatus ? JSON.stringify(ctx.localStatus) : 'probe with "local models" (Ollama/LM Studio auto-discover)') +
+        '\nconnectors v0.8: calendar/email/files MCP templates, clipboard, window, terminal/code agent, macros, plugins, OCR'};
     }
     case 'observe_screen': {
       if(typeof ctx.observe !== 'function')
@@ -447,6 +458,63 @@ async function execute(step, ctx){
       return {ok:true, proof:'wake-status', wake:{enabled:s.wakeWord,phrase:s.wakePhrase,sidecar:side},
         message:`Wake word ${s.wakeWord?'ON':'OFF (default)'}: "${s.wakePhrase}". Sidecar: ${JSON.stringify(side)}`};
     }
+    case 'local_status': {
+      const s = await localModels.status(ctx.env, ctx);
+      return {ok:true, proof:'local-discover', local:s, message:s.message};
+    }
+    case 'clipboard_read': return toolConnectors.clipboard('read', null, ctx);
+    case 'clipboard_write': return toolConnectors.clipboard('write', step.text||'', ctx);
+    case 'window_manage': return toolConnectors.windowManage(step.op||'focus', step, ctx);
+    case 'terminal_agent': return toolConnectors.terminalAgent(step.command, {...ctx, cwd:workspaceRoot(root,ctx.env)});
+    case 'code_agent': return toolConnectors.codeAgent(step.instruction||step.text, ctx);
+    case 'calendar': return toolConnectors.runTemplate('calendar', step.op||'list', step.args, ctx);
+    case 'email_connector': return toolConnectors.runTemplate('email', step.op||'search', step.args, ctx);
+    case 'files_connector': return toolConnectors.runTemplate('files', step.op||'list', step.args, ctx);
+    case 'macro_list': { const list=macros.listMacros(root);
+      return {ok:true, proof:'macro-list:'+list.length, macros:list,
+        message:list.length?list.join('\n'):'No macros yet. Say "record macro name", do actions, "stop recording".'}; }
+    case 'macro_record': {
+      ctx.macroState = ctx.macroState || {};
+      ctx.macroState.recorder = new macros.MacroRecorder(step.name);
+      return {ok:true, proof:'macro-recording', message:'Recording macro "'+step.name+'". Actions you approve will be recorded; say "stop recording".'};
+    }
+    case 'macro_stop': {
+      const rec = ctx.macroState && ctx.macroState.recorder;
+      if(!rec) return {ok:false, message:'No macro recording in progress.'};
+      const macro = rec.stop(); ctx.macroState.recorder = null;
+      return macros.saveMacro(root, macro);
+    }
+    case 'macro_replay': return macros.replayMacro(root, step.name, {
+      ...ctx, isAborted:()=>require('./safety').isAborted(),
+      performGesture: ctx.performGesture || ((g)=>hands.performGesture(g, ctx)),
+      sleep:(ms)=>new Promise(r=>setTimeout(r,ms))});
+    case 'plugin_list': { const list=plugins.discoverPlugins(root);
+      return {ok:true, proof:'plugin-list:'+list.length, plugins:list,
+        message:list.length?list.map(x=>x.name+' v'+(x.version||'?')+' — '+(x.description||x.error||'')).join('\n')
+          :'No plugins in plugins/. Add plugins/<name>/plugin.json + index.js.'}; }
+    case 'plugin_tool': return plugins.runPluginTool(root, step.plugin, step.tool, step.args, ctx);
+    case 'ocr_screen': {
+      if(typeof ctx.observe !== 'function' && !step.frame)
+        return {ok:false, configured:false, message:'OCR needs live screen capture (Electron app).'};
+      const frame = step.frame || await ctx.observe();
+      const r = await ocr.ocrFrame(frame, ctx.env, ctx);
+      if(!r.ok) return r;
+      if(step.query){ const hit=ocr.findText(r.words, step.query, frame.width, frame.height);
+        return hit?{ok:true, proof:'ocr-ground:'+hit.normX+','+hit.normY, hit,
+          message:`OCR found "${hit.text}" at norm1000 ${hit.normX},${hit.normY} (conf ${hit.conf})`}
+          :{ok:false, verified:false, message:'OCR did not find "'+step.query+'" on screen. Text seen: '+r.message.slice(0,300)}; }
+      return {...r, message:'OCR text: '+r.message.slice(0,2000)};
+    }
+    case 'annotate_screen': {
+      if(typeof ctx.observe !== 'function' && !step.frame)
+        return {ok:false, configured:false, message:'Annotate needs live screen capture (Electron app).'};
+      const frame = step.frame || await ctx.observe();
+      const marks = step.marks || [{kind:'ring', x:step.x??500, y:step.y??500, label:step.text||'here'}];
+      return annotate.annotateAndShare(frame, marks,
+        {...ctx, workspace:workspaceRoot(root,ctx.env),
+         shareWebhook:(ctx.env||process.env).OPENSKY_SHARE_WEBHOOK_URL});
+    }
+    case 'phrasebook': return {ok:true, proof:'phrasebook', message:i18n.phrasebook(step.lang)};
     case 'send': case 'delete': case 'pay': {
       const r = await connectors.runConnector(step, ctx);
       if(r.ok && ctx.undoStack) ctx.undoStack.push(inverseFor(step, r));

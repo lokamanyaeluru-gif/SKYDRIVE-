@@ -46,3 +46,6 @@ button{cursor:pointer}#sendBtn,#micBtn{border-radius:999px;border:0;padding:10px
 #settingsPanel input,#settingsPanel select{background:#1c1c1e;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:6px 10px;max-width:190px}
 #settingsPanel button,#onboardDone{border-radius:999px;border:0;padding:7px 12px;background:#2c2c2e;color:#fff}
 #swarmGraph{white-space:pre-wrap;color:#aeaeb2}
+
+:focus-visible{outline:2px solid #4da3ff;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

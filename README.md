@@ -7,7 +7,7 @@ Move the mouse, press Esc, or hit Stop and it lets go.
 
 Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-only.
 
-> **Honest status:** this is the cross-platform Electron build (v0.7.0).
+> **Honest status:** this is the cross-platform Electron build (v0.8.0).
 > It is **not** OpenAI Skydive. This repo is the
 > portable pill + agent core: everything below marked ✅ runs today,
 > ⚠️ is wired-but-depends-on-an-external-tool, and 🗺️ is roadmap — never
@@ -51,6 +51,15 @@ Built for **Linux** and **Windows**. MIT licensed, free, no $100/month, no Mac-o
 | File finder | ✅ Home file index (cached, exclusions, no symlinks) + fuzzy search: `find in home report.pdf` |
 | Settings / onboarding | ✅ Pill settings (provider/model/fps/silent/profile/approvals/wake), first-run wizard |
 | Crash recovery | ✅ Session save/restore, crash detection (never auto re-runs), telemetry-free redacted diagnostics export |
+| Local models | ⚠️ Ollama/LM Studio auto-discover (`local models`), OpenAI-compatible local brain; vision only if model supports it (llava/moondream/qwen-vl…), `OPENSKY_LOCAL=1` |
+| Fast voice | ⚠️ Groq Whisper / Deepgram STT sidecars (key in .env), Kokoro/Piper local TTS, silent default |
+| OCR + icon grounding | ⚠️ tesseract OCR text grounding (`ocr find Submit`) + template/icon matching; honest if tesseract missing |
+| Calendar/email/files | ⚠️ MCP templates (`calendar`, `search email …`), email send approval-gated |
+| Clipboard / windows / terminal / code | ✅ Clipboard read/write, window focus/min/max/snap, terminal agent (approval+denylist), code agent via OpenCode |
+| Macros | ✅ `record macro name` → `stop recording` → `replay macro name` with screen-diff verify |
+| Plugins | ✅ Local JS plugins (`plugins/<name>/plugin.json`+index.js), vm sandbox (no require/process), risk approval |
+| Telugu/English | ✅ Telugu script + transliteration voice phrases (`స్థితి`, `screen choopinchu`, `phrasebook`) |
+| Pill accessibility | ✅ Keyboard nav (Enter/Space pill, Ctrl+K / `/` focus), ARIA labels/live regions, focus-visible, reduced-motion |
 | Mac-only, $100/mo, ~5 hrs/week | ✅ Windows + Linux, free, your keys or none |
 
 ## Clone and run
@@ -375,6 +384,47 @@ frames + per-step decisions, signed/notarised release binaries (needs
 certificates), bundled wake-word model, and native app APIs needing
 runners installed.
 
+## Skydive parity (v0.8)
+
+- **Local models:** Ollama (`:11434`) / LM Studio (`:1234`) auto-discover,
+  any OpenAI-compatible local server via `OPENSKY_LOCAL_BASE_URL`.
+  `OPENSKY_LOCAL=1` joins the provider chain; `local models` lists what
+  was found. Vision only when the model supports it — text-only local
+  models are refused for screen work, never faked.
+- **Fast voice:** Groq Whisper (`GROQ_API_KEY`) or Deepgram
+  (`DEEPGRAM_API_KEY`) STT sidecars, Kokoro/Piper local TTS detection +
+  synthesis. Silent by default unchanged; keys stay in `.env`.
+- **OCR + template grounding:** `ocr` reads screen text via tesseract
+  (install it; `OPENSKY_OCR_LANG=eng+tel` for Telugu), `ocr find Submit`
+  grounds exact text to norm1000. Icon/template matching via normalised
+  cross-correlation on frames.
+- **Tool connectors:** calendar/email/files MCP templates
+  (`OPENSKY_CALENDAR_MCP=server:tool` etc.), clipboard read/write
+  (`copy: hello`, `read clipboard`), window management
+  (`focus Chrome`, `snap left Chrome`, `list windows`), terminal agent
+  (`terminal: ls` — approval + denylist + workspace cwd), code agent
+  (`code: fix the tests` via OpenCode, approval first).
+- **Macros:** `record macro demo`, do approved actions, `stop recording`,
+  `replay macro demo` — replay verifies with screen-diff, takeover stops.
+- **Plugins:** drop `plugins/<name>/plugin.json` + `index.js` exporting
+  `{tools:{name:{risk,run(args,ctx)}}}`. Runs in a `vm` sandbox with no
+  `require`/`process`/fs; medium/high-risk tools need approval.
+  `list plugins`, `plugin hello.greet {"name":"world"}`.
+- **Telugu/English:** voice phrases in Telugu script and transliteration
+  are normalised to intents (`స్థితి` = status, `screen choopinchu` =
+  what is on my screen); `phrasebook` lists them.
+- **Pill accessibility:** keyboard-operable pill (Enter/Space), Ctrl+K
+  or `/` to focus, ARIA labels/live regions/alertdialog, visible focus,
+  reduced-motion support. Screenshot annotation/share: `annotate here`
+  saves an SVG overlay in the workspace (webhook/clipboard share optional).
+
+Honest parity estimate: **~90%** of the Skydive feature surface in code.
+Remaining gaps: real-hardware proof (GUI/mic/portal/hands/Live/local
+models on Linux+Windows), model-native continuous video+voice reasoning
+vs sampled frames + per-step decisions, signed/notarised binaries,
+bundled wake-word/voice models, and external tools (tesseract, Ollama,
+agent-browser, cua-driver) needing install.
+
 ## Adapters (browser / research / MCP)
 Binaries are **not bundled**. If installed, adapters invoke the real CLI;
 argv templates are env-configurable because these CLIs evolve:
@@ -417,6 +467,14 @@ src/agent/swarm.js     Task graph + parallel workers (cursor serialised)
 src/agent/pipeline.js  Streaming plan/execute overlap pipeline
 src/agent/browser-agent.js agent-browser snapshot/click/fill wrapper
 src/agent/file-index.js Home file index + fuzzy search
+src/agent/local-models.js Ollama/LM Studio discover + local brain/vision
+src/agent/voice-fast.js Groq/Deepgram STT, Kokoro/Piper TTS status
+src/agent/ocr.js       tesseract OCR grounding + template/icon matching
+src/agent/tool-connectors.js Calendar/email/files MCP, clipboard, windows, terminal/code
+src/agent/macros.js    Record/replay macros with diff verify
+src/agent/plugins.js   Local JS plugins, vm sandbox, manifest
+src/agent/i18n.js      Telugu/English voice phrases
+src/agent/annotate.js  Screenshot SVG annotation + share
 src/agent/speed.js     Plan cache, frame dedupe, adaptive settle, provider race, latency stats
 src/agent/queue.js     FIFO task queue, swarm runSteps, cursor mutex
 src/agent/tools.js     URL/app map/files (jailed)/shell/memory/status/observe/teach_at
@@ -454,7 +512,7 @@ audit log**. File access is jailed to `OPENSKY_WORKSPACE`
 ```bash
 npm run check   # node --check every JS file + package.json
 npm test        # planner, gate, takeover, queue/swarm, failover, jail, adapters,
-                # + Windows parity + vision/hands + OpenCode + v0.5 speed + v0.6 parity (all mocked)
+                # + Windows parity + vision/hands + OpenCode + v0.5-v0.8 parity (all mocked)
 npm run bench   # mock-provider latency table (local overhead)
 ```
 

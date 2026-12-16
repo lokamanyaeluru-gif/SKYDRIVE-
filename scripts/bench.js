@@ -21,6 +21,9 @@ const swarm = require('../src/agent/swarm');
 const { overlapSchedule } = require('../src/agent/pipeline');
 const { WakeWordDetector } = require('../src/agent/wakeword');
 const fileIndex = require('../src/agent/file-index');
+const ocr = require('../src/agent/ocr');
+const i18n = require('../src/agent/i18n');
+const annotate = require('../src/agent/annotate');
 
 async function bench(name, n, fn){
   // warmup
@@ -125,6 +128,18 @@ function frame(v){
   rows.push(await bench('wake transcript match', 5000, ()=>wake.feedTranscript('hey opensky status')));
   const entries = Array.from({length:5000},(_,i)=>({name:'report-'+i+'.pdf',path:'/home/docs/report-'+i+'.pdf',dir:'/home/docs',ext:'pdf',size:1,mtime:''}));
   rows.push(await bench('file-index search (5000 entries)', 200, ()=>fileIndex.searchIndex(entries,'report pdf',20)));
+  // v0.8: OCR find, template match, i18n, annotate
+  const words=Array.from({length:200},(_,i)=>({text:'word'+i,conf:90,x:i*4,y:10,width:30,height:12,cx:i*4+15,cy:16}));
+  rows.push(await bench('OCR findText (200 words)', 5000, ()=>ocr.findText(words,'word199',1000,500)));
+  const fb=Buffer.alloc(160*90*4,0);
+  for(let y=20;y<28;y++)for(let x=30;x<38;x++){const o=(y*160+x)*4;const v=x<34?255:80;fb[o]=fb[o+1]=fb[o+2]=v;fb[o+3]=255;}
+  const tb=Buffer.alloc(8*8*4,0);
+  for(let y=0;y<8;y++)for(let x=0;x<8;x++){const o=(y*8+x)*4;const v=x<4?255:80;tb[o]=tb[o+1]=tb[o+2]=v;tb[o+3]=255;}
+  rows.push(await bench('template match 160x90', 200,
+    ()=>ocr.matchTemplate({bitmap:fb,width:160,height:90},{bitmap:tb,width:8,height:8},{stride:2,threshold:0.9})));
+  rows.push(await bench('i18n normalize (Telugu)', 5000, ()=>i18n.normalizeCommand('screen choopinchu')));
+  rows.push(await bench('annotate SVG', 2000,
+    ()=>annotate.annotateSvg({width:960,height:540,dataUrl:''},[{kind:'ring',x:500,y:500,label:'here'}])));
   console.log('\nopensky bench (mock providers, local overhead only)\n');
   console.log('benchmark'.padEnd(52), 'n'.padStart(6), 'total ms'.padStart(10), 'per-op ms'.padStart(10));
   for(const r of rows)
